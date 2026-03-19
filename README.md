@@ -1,4 +1,4 @@
-# iBeer
+# MacSense - Lifting the lid on hidden sensor in MacBooks
 
 Tilt your MacBook like a phone. Read the built-in IMU, send MIDI, move the cursor, and run browser demos — all powered by the undocumented Apple Silicon accelerometer.
 
