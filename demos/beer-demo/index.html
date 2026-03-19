@@ -1,0 +1,1133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MIDI Water Simulation</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0a0a0a;
+      overflow: hidden;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      color: #00ffaa;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #hud {
+      position: fixed;
+      top: 24px;
+      left: 28px;
+      font-size: 14px;
+      line-height: 1.8;
+      text-shadow: 0 0 8px #00ffaa88, 0 0 20px #00ffaa44;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #hud .value {
+      font-size: 22px;
+      font-weight: bold;
+    }
+
+    #hud .label {
+      opacity: 0.5;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      cursor: pointer;
+    }
+
+    #overlay span {
+      font-size: 24px;
+      color: #00ffaa;
+      text-shadow: 0 0 12px #00ffaa88, 0 0 30px #00ffaa44;
+      letter-spacing: 0.05em;
+    }
+
+    #overlay .sub {
+      font-size: 13px;
+      opacity: 0.5;
+      margin-top: 12px;
+    }
+
+    #stopBtn {
+      display: none;
+      position: fixed;
+      bottom: 28px;
+      right: 28px;
+      z-index: 10;
+      background: transparent;
+      border: 1px solid #00ffaa66;
+      color: #00ffaa;
+      font-family: inherit;
+      font-size: 14px;
+      padding: 8px 20px;
+      cursor: pointer;
+      text-shadow: 0 0 8px #00ffaa88;
+      letter-spacing: 0.05em;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    #stopBtn:hover {
+      border-color: #00ffaa;
+      background: #00ffaa15;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <div id="hud">
+    <div><span class="label">Pitch</span><br><span class="value" id="pitchDisplay">0.0°</span></div>
+    <br>
+    <div><span class="label">Roll</span><br><span class="value" id="rollDisplay">0.0°</span></div>
+    <br>
+    <div><span class="label">Lid</span><br><span class="value" id="lidDisplay">0.0°</span></div>
+    <br>
+    <div><span class="label">Particles</span><br><span class="value" id="particleDisplay">0</span></div>
+    <br>
+    <div><span class="label">MIDI</span><br><span id="midiStatus">waiting...</span></div>
+  </div>
+
+  <button id="stopBtn">stop</button>
+
+  <div id="overlay">
+    <span>click to start</span>
+    <span class="sub">WebGPU fluid simulation</span>
+  </div>
+
+  <script>
+    // =====================================================================
+    // Constants & State
+    // =====================================================================
+    const GRID_SIZE = 32;
+    const GRID_CELLS = GRID_SIZE * GRID_SIZE * GRID_SIZE;
+    const NUM_PARTICLES = 40000;
+    const DT = 0.05;
+    const SUBSTEPS = 6;
+    const FIXED_POINT_MUL = 1e7;
+
+    let device, context, canvasFormat;
+    let particleBuffer, cellBuffer, posvelBuffer;
+    let gravityBuffer, boxSizeBuffer, renderUniformBuffer;
+    let computePipelines;
+    let renderPipeline, renderBindGroup;
+    let animFrameId = null;
+    let started = false;
+
+    let pitchDeg = 0, rollDeg = 0, yawDeg = 0, lidDeg = 0;
+    let mouseDown = false;
+
+    // =====================================================================
+    // Mat4 Utilities
+    // =====================================================================
+    function mat4Perspective(fovY, aspect, near, far) {
+      const f = 1.0 / Math.tan(fovY / 2);
+      const nf = 1 / (near - far);
+      return new Float32Array([
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) * nf, -1,
+        0, 0, 2 * far * near * nf, 0,
+      ]);
+    }
+
+    function mat4LookAt(eye, center, up) {
+      const zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+      let len = 1 / Math.hypot(zx, zy, zz);
+      const fz = [zx * len, zy * len, zz * len];
+      const sx = up[1] * fz[2] - up[2] * fz[1];
+      const sy = up[2] * fz[0] - up[0] * fz[2];
+      const sz = up[0] * fz[1] - up[1] * fz[0];
+      len = Math.hypot(sx, sy, sz);
+      const s = len > 0 ? [sx / len, sy / len, sz / len] : [0, 0, 0];
+      const ux = fz[1] * s[2] - fz[2] * s[1];
+      const uy = fz[2] * s[0] - fz[0] * s[2];
+      const uz = fz[0] * s[1] - fz[1] * s[0];
+      return new Float32Array([
+        s[0], ux, fz[0], 0,
+        s[1], uy, fz[1], 0,
+        s[2], uz, fz[2], 0,
+        -(s[0]*eye[0] + s[1]*eye[1] + s[2]*eye[2]),
+        -(ux*eye[0] + uy*eye[1] + uz*eye[2]),
+        -(fz[0]*eye[0] + fz[1]*eye[1] + fz[2]*eye[2]),
+        1,
+      ]);
+    }
+
+    function mat4Multiply(a, b) {
+      const o = new Float32Array(16);
+      for (let i = 0; i < 4; i++)
+        for (let j = 0; j < 4; j++) {
+          let s = 0;
+          for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k];
+          o[i * 4 + j] = s;
+        }
+      return o;
+    }
+
+    // =====================================================================
+    // WGSL Shaders — all Cell fields are atomic<i32>
+    // =====================================================================
+
+    const cellStructAtomic = `
+      struct Cell {
+        vx: atomic<i32>,
+        vy: atomic<i32>,
+        vz: atomic<i32>,
+        mass: atomic<i32>,
+      };
+    `;
+
+    const clearGridWGSL = `
+      ${cellStructAtomic}
+      @group(0) @binding(0) var<storage, read_write> cells: array<Cell>;
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let idx = id.x;
+        if (idx >= ${GRID_CELLS}u) { return; }
+        atomicStore(&cells[idx].vx, 0);
+        atomicStore(&cells[idx].vy, 0);
+        atomicStore(&cells[idx].vz, 0);
+        atomicStore(&cells[idx].mass, 0);
+      }
+    `;
+
+    const particleStruct = `
+      struct Particle {
+        pos: vec3f,
+        pad0: f32,
+        vel: vec3f,
+        pad1: f32,
+        C0: vec3f,
+        pad2: f32,
+        C1: vec3f,
+        pad3: f32,
+        C2: vec3f,
+        pad4: f32,
+      };
+    `;
+
+    const p2g1WGSL = `
+      ${particleStruct}
+      ${cellStructAtomic}
+
+      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
+      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
+
+      const FP: f32 = ${FIXED_POINT_MUL}.0;
+      const GS: u32 = ${GRID_SIZE}u;
+
+      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
+        return x + y * GS + z * GS * GS;
+      }
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let pIdx = id.x;
+        if (pIdx >= ${NUM_PARTICLES}u) { return; }
+        let p = particles[pIdx];
+        let cellX = i32(floor(p.pos.x));
+        let cellY = i32(floor(p.pos.y));
+        let cellZ = i32(floor(p.pos.z));
+        let dx = p.pos.x - (f32(cellX) + 0.5);
+        let dy = p.pos.y - (f32(cellY) + 0.5);
+        let dz = p.pos.z - (f32(cellZ) + 0.5);
+
+        // Quadratic B-spline weights per axis
+        var wx: array<f32, 3>;
+        wx[0] = 0.5 * (0.5 - dx) * (0.5 - dx);
+        wx[1] = 0.75 - dx * dx;
+        wx[2] = 0.5 * (0.5 + dx) * (0.5 + dx);
+        var wy: array<f32, 3>;
+        wy[0] = 0.5 * (0.5 - dy) * (0.5 - dy);
+        wy[1] = 0.75 - dy * dy;
+        wy[2] = 0.5 * (0.5 + dy) * (0.5 + dy);
+        var wz: array<f32, 3>;
+        wz[0] = 0.5 * (0.5 - dz) * (0.5 - dz);
+        wz[1] = 0.75 - dz * dz;
+        wz[2] = 0.5 * (0.5 + dz) * (0.5 + dz);
+
+        let C = mat3x3f(p.C0, p.C1, p.C2);
+
+        for (var i = 0u; i < 3u; i++) {
+          for (var j = 0u; j < 3u; j++) {
+            for (var k = 0u; k < 3u; k++) {
+              let cx = cellX + i32(i) - 1;
+              let cy = cellY + i32(j) - 1;
+              let cz = cellZ + i32(k) - 1;
+              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
+
+              let weight = wx[i] * wy[j] * wz[k];
+              let cdx = f32(cx) + 0.5 - p.pos.x;
+              let cdy = f32(cy) + 0.5 - p.pos.y;
+              let cdz = f32(cz) + 0.5 - p.pos.z;
+              let Q = C * vec3f(cdx, cdy, cdz);
+              let massContrib = weight;
+
+              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
+              atomicAdd(&cells[cIdx].mass, i32(massContrib * FP));
+              atomicAdd(&cells[cIdx].vx, i32(massContrib * (p.vel.x + Q.x) * FP));
+              atomicAdd(&cells[cIdx].vy, i32(massContrib * (p.vel.y + Q.y) * FP));
+              atomicAdd(&cells[cIdx].vz, i32(massContrib * (p.vel.z + Q.z) * FP));
+            }
+          }
+        }
+      }
+    `;
+
+    const p2g2WGSL = `
+      ${particleStruct}
+      ${cellStructAtomic}
+
+      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
+      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
+
+      const FP: f32 = ${FIXED_POINT_MUL}.0;
+      const GS: u32 = ${GRID_SIZE}u;
+      const DT: f32 = ${DT};
+      const STIFFNESS: f32 = 1.5;
+      const REST_DENSITY: f32 = 4.0;
+      const DYN_VISC: f32 = 0.5;
+
+      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
+        return x + y * GS + z * GS * GS;
+      }
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let pIdx = id.x;
+        if (pIdx >= ${NUM_PARTICLES}u) { return; }
+        let p = particles[pIdx];
+        let cellX = i32(floor(p.pos.x));
+        let cellY = i32(floor(p.pos.y));
+        let cellZ = i32(floor(p.pos.z));
+        let dx = p.pos.x - (f32(cellX) + 0.5);
+        let dy = p.pos.y - (f32(cellY) + 0.5);
+        let dz = p.pos.z - (f32(cellZ) + 0.5);
+
+        var wx: array<f32, 3>;
+        wx[0] = 0.5 * (0.5 - dx) * (0.5 - dx);
+        wx[1] = 0.75 - dx * dx;
+        wx[2] = 0.5 * (0.5 + dx) * (0.5 + dx);
+        var wy: array<f32, 3>;
+        wy[0] = 0.5 * (0.5 - dy) * (0.5 - dy);
+        wy[1] = 0.75 - dy * dy;
+        wy[2] = 0.5 * (0.5 + dy) * (0.5 + dy);
+        var wz: array<f32, 3>;
+        wz[0] = 0.5 * (0.5 - dz) * (0.5 - dz);
+        wz[1] = 0.75 - dz * dz;
+        wz[2] = 0.5 * (0.5 + dz) * (0.5 + dz);
+
+        // Estimate density at particle
+        var density: f32 = 0.0;
+        for (var i = 0u; i < 3u; i++) {
+          for (var j = 0u; j < 3u; j++) {
+            for (var k = 0u; k < 3u; k++) {
+              let cx = cellX + i32(i) - 1;
+              let cy = cellY + i32(j) - 1;
+              let cz = cellZ + i32(k) - 1;
+              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
+
+              let weight = wx[i] * wy[j] * wz[k];
+              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
+              let cellMass = f32(atomicLoad(&cells[cIdx].mass)) / FP;
+              density += cellMass * weight;
+            }
+          }
+        }
+
+        // Pressure + viscosity stress
+        let pressure = max(STIFFNESS * (density - REST_DENSITY), -0.1);
+        let stress = mat3x3f(
+          vec3f(-pressure, 0.0, 0.0),
+          vec3f(0.0, -pressure, 0.0),
+          vec3f(0.0, 0.0, -pressure),
+        );
+
+        let C = mat3x3f(p.C0, p.C1, p.C2);
+        let viscosity = DYN_VISC * C;
+        let eq = stress + viscosity;
+
+        for (var i = 0u; i < 3u; i++) {
+          for (var j = 0u; j < 3u; j++) {
+            for (var k = 0u; k < 3u; k++) {
+              let cx = cellX + i32(i) - 1;
+              let cy = cellY + i32(j) - 1;
+              let cz = cellZ + i32(k) - 1;
+              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
+
+              let weight = wx[i] * wy[j] * wz[k];
+              let cdx = f32(cx) + 0.5 - p.pos.x;
+              let cdy = f32(cy) + 0.5 - p.pos.y;
+              let cdz = f32(cz) + 0.5 - p.pos.z;
+              let momentum = (eq * vec3f(cdx, cdy, cdz)) * (-4.0 * DT * weight);
+
+              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
+              atomicAdd(&cells[cIdx].vx, i32(momentum.x * FP));
+              atomicAdd(&cells[cIdx].vy, i32(momentum.y * FP));
+              atomicAdd(&cells[cIdx].vz, i32(momentum.z * FP));
+            }
+          }
+        }
+      }
+    `;
+
+    const updateGridWGSL = `
+      ${cellStructAtomic}
+
+      @group(0) @binding(0) var<storage, read_write> cells: array<Cell>;
+      @group(0) @binding(1) var<uniform> gravity: vec4f;
+
+      const GS: u32 = ${GRID_SIZE}u;
+      const DT: f32 = ${DT};
+      const FP: f32 = ${FIXED_POINT_MUL}.0;
+      const BOUNDARY: u32 = 2u;
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let idx = id.x;
+        if (idx >= ${GRID_CELLS}u) { return; }
+
+        let mass = f32(atomicLoad(&cells[idx].mass)) / FP;
+        if (mass <= 0.0) { return; }
+
+        var vel = vec3f(
+          f32(atomicLoad(&cells[idx].vx)) / FP,
+          f32(atomicLoad(&cells[idx].vy)) / FP,
+          f32(atomicLoad(&cells[idx].vz)) / FP,
+        ) / mass;
+
+        // Apply gravity from uniform
+        vel += vec3f(gravity.x, gravity.y, gravity.z) * DT;
+
+        // Boundary conditions
+        let x = idx % GS;
+        let y = (idx / GS) % GS;
+        let z = idx / (GS * GS);
+
+        if (x < BOUNDARY || x >= GS - BOUNDARY) { vel.x = 0.0; }
+        if (y < BOUNDARY || y >= GS - BOUNDARY) { vel.y = 0.0; }
+        if (z < BOUNDARY || z >= GS - BOUNDARY) { vel.z = 0.0; }
+
+        atomicStore(&cells[idx].vx, i32(vel.x * mass * FP));
+        atomicStore(&cells[idx].vy, i32(vel.y * mass * FP));
+        atomicStore(&cells[idx].vz, i32(vel.z * mass * FP));
+      }
+    `;
+
+    const g2pWGSL = `
+      ${particleStruct}
+      ${cellStructAtomic}
+
+      @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
+      @group(0) @binding(2) var<uniform> boxSize: vec4f;
+
+      const GS: u32 = ${GRID_SIZE}u;
+      const DT: f32 = ${DT};
+      const FP: f32 = ${FIXED_POINT_MUL}.0;
+      const WALL: f32 = 2.5;
+
+      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
+        return x + y * GS + z * GS * GS;
+      }
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let pIdx = id.x;
+        if (pIdx >= ${NUM_PARTICLES}u) { return; }
+
+        var p = particles[pIdx];
+        let cellX = i32(floor(p.pos.x));
+        let cellY = i32(floor(p.pos.y));
+        let cellZ = i32(floor(p.pos.z));
+        let ddx = p.pos.x - (f32(cellX) + 0.5);
+        let ddy = p.pos.y - (f32(cellY) + 0.5);
+        let ddz = p.pos.z - (f32(cellZ) + 0.5);
+
+        var wx: array<f32, 3>;
+        wx[0] = 0.5 * (0.5 - ddx) * (0.5 - ddx);
+        wx[1] = 0.75 - ddx * ddx;
+        wx[2] = 0.5 * (0.5 + ddx) * (0.5 + ddx);
+        var wy: array<f32, 3>;
+        wy[0] = 0.5 * (0.5 - ddy) * (0.5 - ddy);
+        wy[1] = 0.75 - ddy * ddy;
+        wy[2] = 0.5 * (0.5 + ddy) * (0.5 + ddy);
+        var wz: array<f32, 3>;
+        wz[0] = 0.5 * (0.5 - ddz) * (0.5 - ddz);
+        wz[1] = 0.75 - ddz * ddz;
+        wz[2] = 0.5 * (0.5 + ddz) * (0.5 + ddz);
+
+        var newVel = vec3f(0.0);
+        var newC0 = vec3f(0.0);
+        var newC1 = vec3f(0.0);
+        var newC2 = vec3f(0.0);
+
+        for (var i = 0u; i < 3u; i++) {
+          for (var j = 0u; j < 3u; j++) {
+            for (var k = 0u; k < 3u; k++) {
+              let cx = cellX + i32(i) - 1;
+              let cy = cellY + i32(j) - 1;
+              let cz = cellZ + i32(k) - 1;
+              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
+
+              let weight = wx[i] * wy[j] * wz[k];
+              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
+
+              let mass = f32(atomicLoad(&cells[cIdx].mass)) / FP;
+              if (mass <= 0.0) { continue; }
+
+              let cellVel = vec3f(
+                f32(atomicLoad(&cells[cIdx].vx)) / FP,
+                f32(atomicLoad(&cells[cIdx].vy)) / FP,
+                f32(atomicLoad(&cells[cIdx].vz)) / FP,
+              ) / mass;
+
+              let cdx = f32(cx) + 0.5 - p.pos.x;
+              let cdy = f32(cy) + 0.5 - p.pos.y;
+              let cdz = f32(cz) + 0.5 - p.pos.z;
+              let weightedVel = cellVel * weight;
+
+              newVel += weightedVel;
+              newC0 += weightedVel * cdx * 4.0;
+              newC1 += weightedVel * cdy * 4.0;
+              newC2 += weightedVel * cdz * 4.0;
+            }
+          }
+        }
+
+        p.vel = newVel;
+        p.pos += newVel * DT;
+        p.C0 = newC0;
+        p.C1 = newC1;
+        p.C2 = newC2;
+
+        // Wall clamping
+        p.pos = clamp(p.pos, vec3f(WALL), vec3f(boxSize.x - WALL, boxSize.y - WALL, boxSize.z - WALL));
+
+        particles[pIdx] = p;
+      }
+    `;
+
+    const copyPositionWGSL = `
+      ${particleStruct}
+      struct PosVel {
+        pos: vec3f,
+        speed: f32,
+        vel: vec3f,
+        pad: f32,
+      };
+
+      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
+      @group(0) @binding(1) var<storage, read_write> posvel: array<PosVel>;
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let idx = id.x;
+        if (idx >= ${NUM_PARTICLES}u) { return; }
+        posvel[idx].pos = particles[idx].pos;
+        posvel[idx].speed = length(particles[idx].vel);
+        posvel[idx].vel = particles[idx].vel;
+      }
+    `;
+
+    const renderVertWGSL = `
+      struct RenderUniforms {
+        viewProj: mat4x4f,
+        invView: mat4x4f,
+        camPos: vec4f,
+      };
+
+      struct PosVel {
+        pos: vec3f,
+        speed: f32,
+        vel: vec3f,
+        pad: f32,
+      };
+
+      @group(0) @binding(0) var<uniform> u: RenderUniforms;
+      @group(0) @binding(1) var<storage, read> posvel: array<PosVel>;
+
+      struct VOut {
+        @builtin(position) pos: vec4f,
+        @location(0) uv: vec2f,
+        @location(1) speed: f32,
+        @location(2) worldPos: vec3f,
+      };
+
+      const RADIUS: f32 = 0.38;
+      const GS: f32 = ${GRID_SIZE}.0;
+
+      @vertex
+      fn main(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> VOut {
+        var corners: array<vec2f, 6>;
+        corners[0] = vec2f(-1.0, -1.0);
+        corners[1] = vec2f(1.0, -1.0);
+        corners[2] = vec2f(-1.0, 1.0);
+        corners[3] = vec2f(-1.0, 1.0);
+        corners[4] = vec2f(1.0, -1.0);
+        corners[5] = vec2f(1.0, 1.0);
+        let uv = corners[vIdx];
+
+        let p = posvel[iIdx];
+        let worldPos = (p.pos / GS - 0.5) * 2.0;
+
+        let right = vec3f(u.invView[0][0], u.invView[1][0], u.invView[2][0]);
+        let up = vec3f(u.invView[0][1], u.invView[1][1], u.invView[2][1]);
+        let offset = (right * uv.x + up * uv.y) * RADIUS / GS * 2.0;
+
+        var out: VOut;
+        out.pos = u.viewProj * vec4f(worldPos + offset, 1.0);
+        out.uv = uv;
+        out.speed = p.speed;
+        out.worldPos = worldPos;
+        return out;
+      }
+    `;
+
+    const renderFragWGSL = `
+      struct RenderUniforms {
+        viewProj: mat4x4f,
+        invView: mat4x4f,
+        camPos: vec4f,
+      };
+
+      @group(0) @binding(0) var<uniform> u: RenderUniforms;
+
+      @fragment
+      fn main(
+        @location(0) uv: vec2f,
+        @location(1) speed: f32,
+        @location(2) worldPos: vec3f,
+      ) -> @location(0) vec4f {
+        let r2 = dot(uv, uv);
+        if (r2 > 1.0) { discard; }
+
+        let nz = sqrt(1.0 - r2);
+        let normal = normalize(vec3f(uv.x, uv.y, nz));
+
+        let lightDir = normalize(vec3f(0.3, 0.8, 0.5));
+        let diff = max(dot(normal, lightDir), 0.0) * 0.7 + 0.3;
+
+        let t = clamp(speed * 0.3, 0.0, 1.0);
+        let deepAmber = vec3f(0.6, 0.35, 0.05);
+        let golden = vec3f(0.9, 0.75, 0.15);
+        let foam = vec3f(1.0, 0.97, 0.8);
+        var color: vec3f;
+        if (t < 0.5) {
+          color = mix(deepAmber, golden, t * 2.0);
+        } else {
+          color = mix(golden, foam, (t - 0.5) * 2.0);
+        }
+
+        let rim = pow(1.0 - nz, 3.0) * 0.4;
+        color += vec3f(0.8, 0.65, 0.2) * rim;
+
+        color *= diff;
+        return vec4f(color, 1.0);
+      }
+    `;
+
+    // =====================================================================
+    // WebGPU Initialization
+    // =====================================================================
+    async function initWebGPU() {
+      if (!navigator.gpu) {
+        alert('WebGPU not supported in this browser');
+        return false;
+      }
+
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) {
+        alert('No WebGPU adapter found');
+        return false;
+      }
+
+      device = await adapter.requestDevice();
+
+      device.lost.then((info) => {
+        console.error('WebGPU device lost:', info.message);
+      });
+
+      // Log uncaptured errors
+      device.onuncapturederror = (event) => {
+        console.error('WebGPU error:', event.error.message);
+      };
+
+      const canvas = document.getElementById('canvas');
+      context = canvas.getContext('webgpu');
+      canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+      context.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
+
+      function resize() {
+        canvas.width = window.innerWidth * devicePixelRatio;
+        canvas.height = window.innerHeight * devicePixelRatio;
+      }
+      resize();
+      window.addEventListener('resize', resize);
+
+      return true;
+    }
+
+    // =====================================================================
+    // Buffer Creation & Particle Init
+    // =====================================================================
+    function createBuffers() {
+      // Particle: 5 x vec4f = 80 bytes per particle
+      const particleData = new Float32Array(NUM_PARTICLES * 20);
+
+      // Dam-break: fill lower-left octant
+      const spacing = 0.5;
+      const halfGrid = GRID_SIZE / 2;
+      const positions = [];
+
+      for (let x = 3; x < halfGrid; x += spacing) {
+        for (let y = 3; y < halfGrid; y += spacing) {
+          for (let z = 3; z < halfGrid; z += spacing) {
+            if (positions.length >= NUM_PARTICLES) break;
+            positions.push([
+              x + (Math.random() - 0.5) * 0.2,
+              y + (Math.random() - 0.5) * 0.2,
+              z + (Math.random() - 0.5) * 0.2,
+            ]);
+          }
+          if (positions.length >= NUM_PARTICLES) break;
+        }
+        if (positions.length >= NUM_PARTICLES) break;
+      }
+
+      while (positions.length < NUM_PARTICLES) {
+        positions.push([
+          3 + Math.random() * (halfGrid - 4),
+          3 + Math.random() * (halfGrid - 4),
+          3 + Math.random() * (halfGrid - 4),
+        ]);
+      }
+
+      for (let i = 0; i < NUM_PARTICLES; i++) {
+        const base = i * 20;
+        particleData[base + 0] = positions[i][0];
+        particleData[base + 1] = positions[i][1];
+        particleData[base + 2] = positions[i][2];
+        // rest (vel, C) stays 0
+      }
+
+      particleBuffer = device.createBuffer({
+        size: NUM_PARTICLES * 80,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(particleBuffer, 0, particleData);
+
+      cellBuffer = device.createBuffer({
+        size: GRID_CELLS * 16,
+        usage: GPUBufferUsage.STORAGE,
+      });
+
+      posvelBuffer = device.createBuffer({
+        size: NUM_PARTICLES * 32,
+        usage: GPUBufferUsage.STORAGE,
+      });
+
+      gravityBuffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(gravityBuffer, 0, new Float32Array([0, -0.3, 0, 0]));
+
+      boxSizeBuffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(boxSizeBuffer, 0, new Float32Array([GRID_SIZE, GRID_SIZE, GRID_SIZE, 0]));
+
+      // Render uniforms: viewProj(64) + invView(64) + camPos(16) = 144
+      renderUniformBuffer = device.createBuffer({
+        size: 144,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    }
+
+    // =====================================================================
+    // Compute Pipelines
+    // =====================================================================
+    function createComputePipelines() {
+      function makeComputePipeline(code, label) {
+        const module = device.createShaderModule({ code, label });
+        return device.createComputePipeline({
+          layout: 'auto',
+          compute: { module, entryPoint: 'main' },
+          label,
+        });
+      }
+
+      const clearPipeline = makeComputePipeline(clearGridWGSL, 'clearGrid');
+      const p2g1Pipeline = makeComputePipeline(p2g1WGSL, 'p2g1');
+      const p2g2Pipeline = makeComputePipeline(p2g2WGSL, 'p2g2');
+      const updatePipeline = makeComputePipeline(updateGridWGSL, 'updateGrid');
+      const g2pPipeline = makeComputePipeline(g2pWGSL, 'g2p');
+      const copyPipeline = makeComputePipeline(copyPositionWGSL, 'copyPosition');
+
+      const clearBG = device.createBindGroup({
+        layout: clearPipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: cellBuffer } }],
+      });
+
+      const p2g1BG = device.createBindGroup({
+        layout: p2g1Pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: particleBuffer } },
+          { binding: 1, resource: { buffer: cellBuffer } },
+        ],
+      });
+
+      const p2g2BG = device.createBindGroup({
+        layout: p2g2Pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: particleBuffer } },
+          { binding: 1, resource: { buffer: cellBuffer } },
+        ],
+      });
+
+      const updateBG = device.createBindGroup({
+        layout: updatePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: cellBuffer } },
+          { binding: 1, resource: { buffer: gravityBuffer } },
+        ],
+      });
+
+      const g2pBG = device.createBindGroup({
+        layout: g2pPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: particleBuffer } },
+          { binding: 1, resource: { buffer: cellBuffer } },
+          { binding: 2, resource: { buffer: boxSizeBuffer } },
+        ],
+      });
+
+      const copyBG = device.createBindGroup({
+        layout: copyPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: particleBuffer } },
+          { binding: 1, resource: { buffer: posvelBuffer } },
+        ],
+      });
+
+      const gridDispatch = Math.ceil(GRID_CELLS / 64);
+      const particleDispatch = Math.ceil(NUM_PARTICLES / 64);
+
+      computePipelines = [
+        { pipeline: clearPipeline, bindGroup: clearBG, dispatch: gridDispatch },
+        { pipeline: p2g1Pipeline, bindGroup: p2g1BG, dispatch: particleDispatch },
+        { pipeline: p2g2Pipeline, bindGroup: p2g2BG, dispatch: particleDispatch },
+        { pipeline: updatePipeline, bindGroup: updateBG, dispatch: gridDispatch },
+        { pipeline: g2pPipeline, bindGroup: g2pBG, dispatch: particleDispatch },
+        { pipeline: copyPipeline, bindGroup: copyBG, dispatch: particleDispatch },
+      ];
+    }
+
+    // =====================================================================
+    // Render Pipeline
+    // =====================================================================
+    let depthTexture = null;
+
+    function createRenderPipeline() {
+      const vertModule = device.createShaderModule({ code: renderVertWGSL, label: 'renderVert' });
+      const fragModule = device.createShaderModule({ code: renderFragWGSL, label: 'renderFrag' });
+
+      const bindGroupLayout = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+
+      const pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [bindGroupLayout],
+      });
+
+      renderPipeline = device.createRenderPipeline({
+        layout: pipelineLayout,
+        vertex: {
+          module: vertModule,
+          entryPoint: 'main',
+        },
+        fragment: {
+          module: fragModule,
+          entryPoint: 'main',
+          targets: [{
+            format: canvasFormat,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            },
+          }],
+        },
+        depthStencil: {
+          format: 'depth24plus',
+          depthWriteEnabled: true,
+          depthCompare: 'less',
+        },
+        primitive: {
+          topology: 'triangle-list',
+        },
+      });
+
+      renderBindGroup = device.createBindGroup({
+        layout: bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: renderUniformBuffer } },
+          { binding: 1, resource: { buffer: posvelBuffer } },
+        ],
+      });
+    }
+
+    function getDepthTexture() {
+      const canvas = document.getElementById('canvas');
+      if (depthTexture &&
+          depthTexture.width === canvas.width &&
+          depthTexture.height === canvas.height) {
+        return depthTexture;
+      }
+      if (depthTexture) depthTexture.destroy();
+      depthTexture = device.createTexture({
+        size: [canvas.width, canvas.height],
+        format: 'depth24plus',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      return depthTexture;
+    }
+
+    // =====================================================================
+    // Frame Loop
+    // =====================================================================
+    function updateRenderUniforms() {
+      const canvas = document.getElementById('canvas');
+      const aspect = canvas.width / canvas.height;
+
+      const yawRad = yawDeg * Math.PI / 180;
+      // Lid angle controls camera elevation: lid 90° → camera ~30°
+      const lidClamped = Math.max(0, Math.min(180, lidDeg));
+      const elevationRad = (lidClamped / 180) * (Math.PI / 3);
+      const camDist = 1.15;
+      const camHeight = Math.sin(elevationRad) * camDist;
+      const camHoriz = Math.cos(elevationRad) * camDist;
+      const camX = Math.sin(yawRad) * camHoriz;
+      const camZ = Math.cos(yawRad) * camHoriz;
+      const eye = [camX, camHeight, camZ];
+      const center = [0, 0, 0];
+      const up = [0, 1, 0];
+
+      const proj = mat4Perspective(Math.PI / 1.8, aspect, 0.01, 100);
+      const view = mat4LookAt(eye, center, up);
+      const viewProj = mat4Multiply(proj, view);
+
+      // Inverse view (transpose of rotation part) for billboarding
+      const invView = new Float32Array(16);
+      for (let i = 0; i < 3; i++)
+        for (let j = 0; j < 3; j++)
+          invView[i * 4 + j] = view[j * 4 + i];
+      invView[15] = 1;
+
+      const data = new Float32Array(36);
+      data.set(viewProj, 0);
+      data.set(invView, 16);
+      data[32] = eye[0]; data[33] = eye[1]; data[34] = eye[2]; data[35] = 1;
+
+      device.queue.writeBuffer(renderUniformBuffer, 0, data);
+    }
+
+    function updateGravity() {
+      const pitchRad = pitchDeg * Math.PI / 180;
+      const rollRad = rollDeg * Math.PI / 180;
+      const gx = 0.08 * Math.sin(pitchRad);
+      const gy = -0.08 * Math.cos(rollRad) * Math.cos(pitchRad);
+      const gz = 0.08 * Math.sin(rollRad);
+      device.queue.writeBuffer(gravityBuffer, 0, new Float32Array([gx, gy, gz, 0]));
+    }
+
+    function frame() {
+      if (!started) return;
+      animFrameId = requestAnimationFrame(frame);
+
+      updateGravity();
+      updateRenderUniforms();
+
+      const encoder = device.createCommandEncoder();
+
+      // Substeps
+      for (let s = 0; s < SUBSTEPS; s++) {
+        for (const { pipeline, bindGroup, dispatch } of computePipelines) {
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, bindGroup);
+          pass.dispatchWorkgroups(dispatch);
+          pass.end();
+        }
+      }
+
+      // Render
+      const dt = getDepthTexture();
+      const renderPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: { r: 0.04, g: 0.04, b: 0.06, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+        depthStencilAttachment: {
+          view: dt.createView(),
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+
+      renderPass.setPipeline(renderPipeline);
+      renderPass.setBindGroup(0, renderBindGroup);
+      renderPass.draw(6, NUM_PARTICLES);
+      renderPass.end();
+
+      device.queue.submit([encoder.finish()]);
+
+      // Update HUD
+      document.getElementById('pitchDisplay').textContent = pitchDeg.toFixed(1) + '\u00B0';
+      document.getElementById('rollDisplay').textContent = rollDeg.toFixed(1) + '\u00B0';
+      document.getElementById('lidDisplay').textContent = lidDeg.toFixed(1) + '\u00B0';
+    }
+
+    // =====================================================================
+    // MIDI Handling
+    // =====================================================================
+    function pitchBendToDegrees(value) {
+      return ((value - 8192) / 8191) * 180;
+    }
+
+    function handleMidiMessage(event) {
+      const [status, data1, data2] = event.data;
+
+      if (status >= 0xE0 && status <= 0xEF) {
+        const channel = status - 0xE0;
+        const value = (data2 << 7) | data1;
+        const degrees = pitchBendToDegrees(value);
+
+        if (channel === 1) { rollDeg = degrees; }
+        if (channel === 2) { pitchDeg = degrees; }
+        if (channel === 3) { lidDeg = degrees; }
+      }
+    }
+
+    function initMIDI() {
+      if (!navigator.requestMIDIAccess) {
+        document.getElementById('midiStatus').textContent = 'not supported';
+        return;
+      }
+
+      navigator.requestMIDIAccess().then(access => {
+        function connectInputs() {
+          let count = 0;
+          for (const input of access.inputs.values()) {
+            input.onmidimessage = handleMidiMessage;
+            count++;
+          }
+          document.getElementById('midiStatus').textContent =
+            count > 0 ? `${count} device${count > 1 ? 's' : ''} connected` : 'no devices';
+        }
+        connectInputs();
+        access.onstatechange = connectInputs;
+      }).catch(() => {
+        document.getElementById('midiStatus').textContent = 'denied';
+      });
+    }
+
+    // =====================================================================
+    // Mouse Fallback
+    // =====================================================================
+    document.getElementById('canvas').addEventListener('mousedown', () => { mouseDown = true; });
+    window.addEventListener('mouseup', () => { mouseDown = false; });
+    document.getElementById('canvas').addEventListener('mousemove', (e) => {
+      if (!mouseDown || !started) return;
+      const x = (e.clientX / window.innerWidth - 0.5) * 2;
+      const y = (e.clientY / window.innerHeight - 0.5) * 2;
+      rollDeg = x * 45;
+      pitchDeg = y * 45;
+    });
+
+    // =====================================================================
+    // Start / Stop
+    // =====================================================================
+    async function start() {
+      if (started) return;
+
+      try {
+        const ok = await initWebGPU();
+        if (!ok) return;
+
+        createBuffers();
+        createComputePipelines();
+        createRenderPipeline();
+
+        started = true;
+        document.getElementById('overlay').style.display = 'none';
+        document.getElementById('stopBtn').style.display = 'block';
+        document.getElementById('particleDisplay').textContent = NUM_PARTICLES.toLocaleString();
+
+        initMIDI();
+        frame();
+      } catch (e) {
+        console.error('Failed to start:', e);
+        alert('Failed to start: ' + e.message);
+      }
+    }
+
+    function stop() {
+      if (!started) return;
+      started = false;
+
+      if (animFrameId !== null) {
+        cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+      }
+
+      if (depthTexture) { depthTexture.destroy(); depthTexture = null; }
+      if (device) { device.destroy(); device = null; }
+
+      pitchDeg = 0;
+      rollDeg = 0;
+      yawDeg = 0;
+      lidDeg = 0;
+
+      document.getElementById('pitchDisplay').textContent = '0.0\u00B0';
+      document.getElementById('rollDisplay').textContent = '0.0\u00B0';
+      document.getElementById('lidDisplay').textContent = '0.0\u00B0';
+      document.getElementById('particleDisplay').textContent = '0';
+      document.getElementById('midiStatus').textContent = 'waiting...';
+      document.getElementById('overlay').style.display = 'flex';
+      document.getElementById('stopBtn').style.display = 'none';
+    }
+
+    document.getElementById('overlay').addEventListener('click', start);
+    document.getElementById('stopBtn').addEventListener('click', stop);
+  </script>
+</body>
+</html>

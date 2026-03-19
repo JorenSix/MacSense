@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Acceleration Sound Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Mono', monospace;
+      min-height: 100vh;
+      background: #1a1a2e;
+      color: #eee;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Click-to-start overlay */
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      cursor: pointer;
+    }
+    #overlay span {
+      font-size: 2rem;
+      color: #e94560;
+      text-transform: uppercase;
+      letter-spacing: 0.2em;
+    }
+    #overlay.hidden { display: none; }
+
+    /* HUD */
+    #hud {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1.5rem;
+    }
+    #cc-value {
+      font-size: 5rem;
+      font-weight: bold;
+      font-variant-numeric: tabular-nums;
+      transition: color 0.1s;
+    }
+    #cc-value.flash { color: #e94560; }
+    .stats {
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 0.3rem 1.5rem;
+      font-size: 1.1rem;
+      background: #16213e;
+      padding: 1.2rem 2rem;
+      border-radius: 10px;
+    }
+    .stats .label { color: #888; text-align: right; }
+    .stats .val { font-variant-numeric: tabular-nums; }
+    #midi-status {
+      font-size: 1rem;
+      padding: 0.5rem 1.2rem;
+      border-radius: 6px;
+      background: #16213e;
+    }
+    #midi-status.connected { color: #4ade80; }
+    #midi-status.disconnected { color: #f87171; }
+  </style>
+</head>
+<body>
+
+  <div id="overlay"><span>Click to start</span></div>
+
+  <div id="hud">
+    <div id="cc-value">0</div>
+    <div class="stats">
+      <span class="label">Average</span>  <span class="val" id="avg">0</span>
+      <span class="label">Threshold</span> <span class="val" id="thresh">10</span>
+    </div>
+    <div id="midi-status" class="disconnected">MIDI: waiting...</div>
+  </div>
+
+  <script>
+    const WAV_FILES = ["Wilhelm Scream Remastered.wav"];
+
+    const WINDOW_SIZE = 20;
+    const DEBOUNCE_MS = 300;
+    const PB_CENTER = 8192;
+    const MIN_DELTA = 41; // 0.02g in pitch bend units
+
+    let audioCtx;
+    let buffers = [];
+    let accelWindow = [];
+    let lastTrigger = 0;
+
+    const ccValueEl  = document.getElementById('cc-value');
+    const avgEl      = document.getElementById('avg');
+    const threshEl   = document.getElementById('thresh');
+    const statusEl   = document.getElementById('midi-status');
+    const overlay    = document.getElementById('overlay');
+
+    // --- Audio ---
+
+    async function initAudio() {
+      audioCtx = new AudioContext();
+      const loaded = await Promise.all(
+        WAV_FILES.map(f =>
+          fetch(f).then(r => r.arrayBuffer()).then(ab => audioCtx.decodeAudioData(ab))
+        )
+      );
+      buffers = loaded;
+    }
+
+    function playRandomSound() {
+      if (!buffers.length) return;
+      const buf = buffers[Math.floor(Math.random() * buffers.length)];
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(audioCtx.destination);
+      src.start();
+    }
+
+    // --- MIDI ---
+
+    function connectInputs(access) {
+      let connected = false;
+      for (const input of access.inputs.values()) {
+        input.onmidimessage = onMIDIMessage;
+        connected = true;
+      }
+      statusEl.textContent = connected ? `MIDI: connected` : 'MIDI: no device';
+      statusEl.className = connected ? 'connected' : 'disconnected';
+    }
+
+    async function initMIDI() {
+      const access = await navigator.requestMIDIAccess();
+      connectInputs(access);
+      access.onstatechange = () => connectInputs(access);
+    }
+
+    function onMIDIMessage(e) {
+      const [status, data1, data2] = e.data;
+      // Filter: pitch bend on channel 4 (0xE4)
+      if (status === 0xE4) {
+        const value = (data2 << 7) | data1; // 14-bit: MSB << 7 | LSB
+        processAccelValue(value);
+      }
+    }
+
+    // --- Threshold ---
+
+    function pitchBendToG(value) {
+      return ((value - PB_CENTER) / 8191) * 4.0;
+    }
+
+    function processAccelValue(pbValue) {
+      // Update sliding window
+      accelWindow.push(pbValue);
+      if (accelWindow.length > WINDOW_SIZE) accelWindow.shift();
+
+      // Compute stats on raw pitch bend values
+      const mean = accelWindow.reduce((a, b) => a + b, 0) / accelWindow.length;
+      let variance = 0;
+      for (const v of accelWindow) variance += (v - mean) ** 2;
+      const stddev = Math.sqrt(variance / accelWindow.length);
+      const delta = Math.max(2 * stddev, MIN_DELTA);
+      const threshold = mean + delta;
+
+      // Convert to g for display
+      const gVal = pitchBendToG(pbValue);
+      const gMean = pitchBendToG(mean);
+      const gThresh = pitchBendToG(threshold);
+
+      // Update HUD
+      ccValueEl.textContent = gVal.toFixed(2) + 'g';
+      avgEl.textContent = gMean.toFixed(2) + 'g';
+      threshEl.textContent = gThresh.toFixed(2) + 'g';
+
+      // Trigger check
+      const now = Date.now();
+      if (pbValue > threshold && now - lastTrigger > DEBOUNCE_MS) {
+        lastTrigger = now;
+        playRandomSound();
+        ccValueEl.classList.add('flash');
+        setTimeout(() => ccValueEl.classList.remove('flash'), 200);
+      }
+    }
+
+    // --- Start ---
+
+    overlay.addEventListener('click', async () => {
+      overlay.classList.add('hidden');
+      await initAudio();
+      await initMIDI();
+    });
+  </script>
+</body>
+</html>

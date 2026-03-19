@@ -1,0 +1,10 @@
+[project]
+name = "apple-silicon-sensor-to-hid"
+version = "0.1.0"
+description = "Control mouse cursor with Apple Silicon IMU sensors"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "macimu @ git+https://github.com/olvvier/apple-silicon-accelerometer.git",
+    "pyobjc-framework-Quartz",
+]

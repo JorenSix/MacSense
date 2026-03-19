@@ -1,0 +1,10 @@
+[project]
+name = "apple-silicon-sensor-to-midi"
+version = "0.1.0"
+description = "Read IMU orientation and lid angle from Apple Silicon sensors"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "macimu @ git+https://github.com/olvvier/apple-silicon-accelerometer.git",
+    "python-rtmidi>=1.5",
+]

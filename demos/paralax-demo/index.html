@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parallax Window Demo</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: #0a0a0a;
+      font-family: system-ui, sans-serif;
+      color: #fff;
+      overflow: hidden;
+    }
+
+    .viewport {
+      flex: 0 0 90vh;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Background layer — mountains + sky, moves slowly */
+    .layer-bg {
+      position: absolute;
+      inset: -15%;
+      width: 130%;
+      height: 130%;
+      transition: transform 0.1s ease-out;
+      will-change: transform;
+    }
+
+    /* Sky gradient */
+    .sky {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        180deg,
+        #0b1a3b 0%,
+        #1a3068 25%,
+        #d4654a 60%,
+        #f4a957 80%,
+        #fce38a 100%
+      );
+    }
+
+    /* Sun */
+    .sun {
+      position: absolute;
+      bottom: 28%;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 120px;
+      height: 120px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #fff4c1, #f4a957 60%, transparent 70%);
+      box-shadow: 0 0 80px 30px rgba(244, 169, 87, 0.4);
+    }
+
+    /* Stars */
+    .stars {
+      position: absolute;
+      inset: 0;
+      background-image:
+        radial-gradient(1px 1px at 10% 8%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 25% 15%, #fff 50%, transparent 100%),
+        radial-gradient(1.5px 1.5px at 40% 5%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 55% 12%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 70% 3%, #fff 50%, transparent 100%),
+        radial-gradient(1.5px 1.5px at 85% 10%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 15% 22%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 60% 20%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 90% 18%, #fff 50%, transparent 100%),
+        radial-gradient(1px 1px at 35% 25%, #fff 50%, transparent 100%);
+    }
+
+    /* Distant mountains */
+    .mountains-far {
+      position: absolute;
+      bottom: 15%;
+      left: -5%;
+      width: 110%;
+      height: 40%;
+      background:
+        conic-gradient(from 220deg at 15% 100%, #1a2744 0deg, #1a2744 30deg, transparent 30deg),
+        conic-gradient(from 225deg at 35% 100%, #1c2d50 0deg, #1c2d50 35deg, transparent 35deg),
+        conic-gradient(from 218deg at 55% 100%, #172442 0deg, #172442 32deg, transparent 32deg),
+        conic-gradient(from 222deg at 75% 100%, #1e305a 0deg, #1e305a 28deg, transparent 28deg),
+        conic-gradient(from 220deg at 95% 100%, #1a2744 0deg, #1a2744 33deg, transparent 33deg);
+    }
+
+    /* Near mountains */
+    .mountains-near {
+      position: absolute;
+      bottom: 10%;
+      left: -5%;
+      width: 110%;
+      height: 35%;
+      background:
+        conic-gradient(from 215deg at 10% 100%, #0f1a2e 0deg, #0f1a2e 35deg, transparent 35deg),
+        conic-gradient(from 228deg at 30% 100%, #111d33 0deg, #111d33 40deg, transparent 40deg),
+        conic-gradient(from 220deg at 50% 100%, #0d1628 0deg, #0d1628 38deg, transparent 38deg),
+        conic-gradient(from 225deg at 70% 100%, #10192f 0deg, #10192f 32deg, transparent 32deg),
+        conic-gradient(from 218deg at 90% 100%, #0f1a2e 0deg, #0f1a2e 36deg, transparent 36deg);
+    }
+
+    /* Ground */
+    .ground {
+      position: absolute;
+      bottom: 0;
+      left: -5%;
+      width: 110%;
+      height: 18%;
+      background: linear-gradient(180deg, #0d1628, #080e1a);
+    }
+
+    /* Midground layer — trees, moves at medium speed */
+    .layer-mid {
+      position: absolute;
+      inset: -10%;
+      width: 120%;
+      height: 120%;
+      transition: transform 0.1s ease-out;
+      will-change: transform;
+    }
+
+    /* Trees */
+    .trees {
+      position: absolute;
+      bottom: 8%;
+      left: 0;
+      width: 100%;
+      height: 30%;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-around;
+      padding: 0 2%;
+    }
+
+    .tree {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .tree-top {
+      width: 0;
+      height: 0;
+      border-left: solid transparent;
+      border-right: solid transparent;
+      border-bottom: solid;
+    }
+
+    .tree:nth-child(1) .tree-top { border-left-width: 18px; border-right-width: 18px; border-bottom-width: 60px; border-bottom-color: #0a1520; }
+    .tree:nth-child(2) .tree-top { border-left-width: 25px; border-right-width: 25px; border-bottom-width: 85px; border-bottom-color: #0c1a28; }
+    .tree:nth-child(3) .tree-top { border-left-width: 15px; border-right-width: 15px; border-bottom-width: 50px; border-bottom-color: #0b1822; }
+    .tree:nth-child(4) .tree-top { border-left-width: 30px; border-right-width: 30px; border-bottom-width: 100px; border-bottom-color: #0a1520; }
+    .tree:nth-child(5) .tree-top { border-left-width: 20px; border-right-width: 20px; border-bottom-width: 70px; border-bottom-color: #0d1c2a; }
+    .tree:nth-child(6) .tree-top { border-left-width: 22px; border-right-width: 22px; border-bottom-width: 75px; border-bottom-color: #0b1822; }
+    .tree:nth-child(7) .tree-top { border-left-width: 28px; border-right-width: 28px; border-bottom-width: 90px; border-bottom-color: #0a1520; }
+    .tree:nth-child(8) .tree-top { border-left-width: 16px; border-right-width: 16px; border-bottom-width: 55px; border-bottom-color: #0c1a28; }
+
+    .tree-trunk {
+      width: 6px;
+      height: 12px;
+      background: #0a0f18;
+    }
+
+    /* Foreground layer — window frame, moves fastest (opposite direction) */
+    .layer-fg {
+      position: absolute;
+      inset: -8%;
+      width: 116%;
+      height: 116%;
+      transition: transform 0.1s ease-out;
+      will-change: transform;
+      pointer-events: none;
+    }
+
+    /* Window frame */
+    .window-frame {
+      position: absolute;
+      inset: 8%;
+      border: 40px solid #1c1410;
+      border-radius: 12px;
+      box-shadow:
+        inset 0 0 30px rgba(0, 0, 0, 0.5),
+        0 0 60px rgba(0, 0, 0, 0.8);
+    }
+
+    /* Window crossbars */
+    .window-frame::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 8px;
+      height: 100%;
+      background: #1c1410;
+    }
+
+    .window-frame::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 100%;
+      height: 8px;
+      background: #1c1410;
+    }
+
+    /* Dark border outside window to hide layer edges */
+    .wall {
+      position: absolute;
+      inset: 0;
+    }
+
+    .wall-top, .wall-bottom, .wall-left, .wall-right {
+      position: absolute;
+      background: #0e0b08;
+    }
+
+    .wall-top    { top: 0; left: 0; right: 0; height: 8%; }
+    .wall-bottom { bottom: 0; left: 0; right: 0; height: 8%; }
+    .wall-left   { top: 0; bottom: 0; left: 0; width: 8%; }
+    .wall-right  { top: 0; bottom: 0; right: 0; width: 8%; }
+
+    /* Controls */
+    .controls {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 40px;
+      background: #111;
+    }
+
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .controls label {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    .controls input[type="range"] {
+      width: 250px;
+      accent-color: #f4a957;
+    }
+
+    .value {
+      font-size: 20px;
+      font-weight: bold;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body>
+  <div class="viewport">
+    <!-- Background: sky, sun, mountains -->
+    <div class="layer-bg" id="layerBg">
+      <div class="sky"></div>
+      <div class="stars"></div>
+      <div class="sun"></div>
+      <div class="mountains-far"></div>
+      <div class="mountains-near"></div>
+      <div class="ground"></div>
+    </div>
+
+    <!-- Midground: trees -->
+    <div class="layer-mid" id="layerMid">
+      <div class="trees">
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+        <div class="tree"><div class="tree-top"></div><div class="tree-trunk"></div></div>
+      </div>
+    </div>
+
+    <!-- Foreground: window frame -->
+    <div class="layer-fg" id="layerFg">
+      <div class="wall">
+        <div class="wall-top"></div>
+        <div class="wall-bottom"></div>
+        <div class="wall-left"></div>
+        <div class="wall-right"></div>
+      </div>
+      <div class="window-frame"></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="slider-group">
+      <label for="pitchSlider">Pitch (up/down)</label>
+      <input type="range" id="pitchSlider" min="-45" max="45" value="0" step="1">
+      <span class="value" id="pitchVal">0&deg;</span>
+    </div>
+    <div class="slider-group">
+      <label for="yawSlider">Yaw (left/right)</label>
+      <input type="range" id="yawSlider" min="-45" max="45" value="0" step="1">
+      <span class="value" id="yawVal">0&deg;</span>
+    </div>
+  </div>
+
+  <script>
+    const layerBg = document.getElementById('layerBg');
+    const layerMid = document.getElementById('layerMid');
+    const layerFg = document.getElementById('layerFg');
+    const pitchSlider = document.getElementById('pitchSlider');
+    const yawSlider = document.getElementById('yawSlider');
+    const pitchVal = document.getElementById('pitchVal');
+    const yawVal = document.getElementById('yawVal');
+
+    // Parallax multipliers: bg moves least, fg moves most (opposite direction)
+    const BG_FACTOR = 0.3;
+    const MID_FACTOR = 0.6;
+    const FG_FACTOR = -1.0;
+
+    function update() {
+      const pitch = Number(pitchSlider.value);
+      const yaw = Number(yawSlider.value);
+
+      pitchVal.textContent = pitch + '\u00B0';
+      yawVal.textContent = yaw + '\u00B0';
+
+      // Convert degrees to pixel offsets
+      const xNorm = yaw / 45;   // -1 to 1
+      const yNorm = pitch / 45;  // -1 to 1
+
+      const maxShift = 60; // max px shift at full tilt
+
+      layerBg.style.transform = `translate(${xNorm * maxShift * BG_FACTOR}px, ${yNorm * maxShift * BG_FACTOR}px)`;
+      layerMid.style.transform = `translate(${xNorm * maxShift * MID_FACTOR}px, ${yNorm * maxShift * MID_FACTOR}px)`;
+      layerFg.style.transform = `translate(${xNorm * maxShift * FG_FACTOR}px, ${yNorm * maxShift * FG_FACTOR}px)`;
+    }
+
+    pitchSlider.addEventListener('input', update);
+    yawSlider.addEventListener('input', update);
+
+    // MIDI pitch bend support (same protocol as perspective demo)
+    function pitchBendToDegrees(value) {
+      return ((value - 8192) / 8191) * 180;
+    }
+
+    function handlePitchBend(channel, value) {
+      const degrees = Math.round(pitchBendToDegrees(value));
+
+      if (channel === 2) {
+        // Pitch
+        pitchSlider.value = Math.max(-45, Math.min(45, degrees));
+      } else if (channel === 1) {
+        // Yaw
+        yawSlider.value = Math.max(-45, Math.min(45, degrees));
+      }
+
+      update();
+    }
+
+    function handleMidiMessage(event) {
+      const [status, data1, data2] = event.data;
+
+      if (status >= 0xE0 && status <= 0xEF) {
+        const channel = status - 0xE0;
+        const value = (data2 << 7) | data1;
+        handlePitchBend(channel, value);
+      }
+    }
+
+    if (navigator.requestMIDIAccess) {
+      navigator.requestMIDIAccess().then(access => {
+        function connectInputs() {
+          for (const input of access.inputs.values()) {
+            input.onmidimessage = handleMidiMessage;
+            console.log(`MIDI connected: ${input.name}`);
+          }
+        }
+        connectInputs();
+        access.onstatechange = connectInputs;
+      }).catch(err => console.warn('MIDI access denied:', err));
+    }
+  </script>
+</body>
+</html>

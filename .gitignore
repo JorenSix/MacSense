@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+dist/
+build/
+
+# Editors
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Project
+.serve.pid

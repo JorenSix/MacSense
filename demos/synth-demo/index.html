@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MIDI Synth Oscilloscope</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0a0a0a;
+      overflow: hidden;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      color: #00ffaa;
+    }
+
+    #scope {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #hud {
+      position: fixed;
+      top: 24px;
+      left: 28px;
+      font-size: 14px;
+      line-height: 1.8;
+      text-shadow: 0 0 8px #00ffaa88, 0 0 20px #00ffaa44;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #hud .value {
+      font-size: 22px;
+      font-weight: bold;
+    }
+
+    #hud .label {
+      opacity: 0.5;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      cursor: pointer;
+    }
+
+    #overlay span {
+      font-size: 24px;
+      color: #00ffaa;
+      text-shadow: 0 0 12px #00ffaa88, 0 0 30px #00ffaa44;
+      letter-spacing: 0.05em;
+    }
+
+    #stopBtn {
+      display: none;
+      position: fixed;
+      bottom: 28px;
+      right: 28px;
+      z-index: 10;
+      background: transparent;
+      border: 1px solid #00ffaa66;
+      color: #00ffaa;
+      font-family: inherit;
+      font-size: 14px;
+      padding: 8px 20px;
+      cursor: pointer;
+      text-shadow: 0 0 8px #00ffaa88;
+      letter-spacing: 0.05em;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    #stopBtn:hover {
+      border-color: #00ffaa;
+      background: #00ffaa15;
+    }
+  </style>
+
+  <!-- Vertex shader: full-screen quad -->
+  <script id="vs" type="x-shader/x-vertex">
+    attribute vec2 aPos;
+    varying vec2 vUV;
+    void main() {
+      vUV = aPos * 0.5 + 0.5;
+      gl_Position = vec4(aPos, 0.0, 1.0);
+    }
+  </script>
+
+  <!-- Fragment shader: distance-field glow oscilloscope -->
+  <script id="fs" type="x-shader/x-fragment">
+    precision highp float;
+    varying vec2 vUV;
+    uniform sampler2D uWaveform;
+
+    void main() {
+      // Sample waveform at this x position
+      float wave = texture2D(uWaveform, vec2(vUV.x, 0.5)).r;
+      // Map from 0..1 byte range to -1..1, then to screen y (centered)
+      float waveY = (wave - 0.5) * 0.8 + 0.5;
+
+      float d = abs(vUV.y - waveY);
+
+      // Aspect correction (canvas is wider than tall)
+      float aspect = 1.0; // applied in d already since both are in UV space
+
+      // 3-layer glow
+      float core   = exp(-d * d * 8000.0);           // tight bright core
+      float medium = exp(-d * 80.0) * 0.4;           // medium glow
+      float outer  = exp(-d * 20.0) * 0.1;           // soft outer glow
+
+      float intensity = core + medium + outer;
+
+      // Neon cyan-green core, blue outer
+      vec3 coreColor  = vec3(0.0, 1.0, 0.7);
+      vec3 outerColor = vec3(0.1, 0.4, 1.0);
+      float t = core / max(intensity, 0.001);
+      vec3 color = mix(outerColor, coreColor, t) * intensity;
+
+      // Subtle scanlines
+      float scan = 0.95 + 0.05 * sin(vUV.y * 800.0);
+      color *= scan;
+
+      gl_FragColor = vec4(color, 1.0);
+    }
+  </script>
+</head>
+<body>
+  <canvas id="scope"></canvas>
+
+  <div id="hud">
+    <div><span class="label">Frequency</span><br><span class="value" id="freqDisplay">80.0 Hz</span></div>
+    <br>
+    <div><span class="label">Lid Angle</span><br><span class="value" id="angleDisplay">0.0°</span></div>
+    <br>
+    <div><span class="label">Volume</span><br><span class="value" id="volDisplay">35%</span></div>
+    <br>
+    <div><span class="label">MIDI</span><br><span id="midiStatus">waiting...</span></div>
+  </div>
+
+  <button id="stopBtn">stop</button>
+
+  <div id="overlay">
+    <span>click to start</span>
+  </div>
+
+  <script>
+    // --- State ---
+    let audioCtx, analyser, masterGain, oscillators, analyserData;
+    let gl, program, waveformTex, posBuffer;
+    let currentFreq = 80;
+    let currentAngle = 0;
+    let currentPitch = 0;
+    let currentVolume = 0.35;
+    let pendingLidAngle = null;
+    let started = false;
+
+    // --- Frequency mapping ---
+    function lidAngleToFreq(degrees) {
+      const clamped = Math.max(0, Math.min(130, degrees));
+      return 80 + (clamped / 130) * 1120;
+    }
+
+    function lidAngleToVolume(degrees) {
+      // Below 15° → silent, 15°–20° → ramp 0→1, above 20° → full volume
+      if (degrees < 15) return 0;
+      if (degrees < 20) return (degrees - 15) / 5;
+      return 1;
+    }
+
+    function setFrequency(freq) {
+      currentFreq = freq;
+      if (!oscillators) return;
+      const now = audioCtx.currentTime;
+      oscillators.forEach(osc => {
+        osc.frequency.setTargetAtTime(freq, now, 0.02);
+      });
+    }
+
+    function pitchToVolume(degrees) {
+      // 0° (level) → 0.35 (medium), +90° (right bank) → 0.7, -90° (left bank) → 0.0
+      const clamped = Math.max(-90, Math.min(90, degrees));
+      return 0.35 + (clamped / 90) * 0.35;
+    }
+
+    function setVolume(vol) {
+      currentVolume = vol;
+      if (!masterGain) return;
+      masterGain.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.02);
+    }
+
+    // --- Distortion curve ---
+    function makeDistortionCurve(amount = 50) {
+      const n = 44100, curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+      }
+      return curve;
+    }
+
+    // --- Audio init ---
+    function initAudio() {
+      audioCtx = new AudioContext();
+
+      // Analyser
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyserData = new Uint8Array(analyser.fftSize);
+
+      // Master gain
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.35;
+
+      // Lowpass filter
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1000;
+      filter.Q.value = 0.4;
+
+      // Waveshaper (gentle saturation)
+      const distortion = audioCtx.createWaveShaper();
+      distortion.curve = makeDistortionCurve(20);
+      distortion.oversample = '4x';
+
+      // 6 detuned oscillators — tight spread for warm chorus
+      const detunes = [0, 8, -8, 15, -15, 25];
+      oscillators = [];
+      const startFreq = pendingLidAngle !== null ? lidAngleToFreq(pendingLidAngle) : 80;
+      currentFreq = startFreq;
+
+      detunes.forEach(detune => {
+        const osc = audioCtx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.value = startFreq;
+        osc.detune.value = detune;
+
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.14;
+
+        osc.connect(gain);
+        gain.connect(distortion);
+        osc.start();
+        oscillators.push(osc);
+      });
+
+      // Chain: distortion → filter → master → analyser → destination
+      distortion.connect(filter);
+      filter.connect(masterGain);
+      masterGain.connect(analyser);
+      analyser.connect(audioCtx.destination);
+
+      // LFO tremolo
+      const lfo = audioCtx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 3.5;
+      const lfoGain = audioCtx.createGain();
+      lfoGain.gain.value = 0.06;
+      lfo.connect(lfoGain);
+      lfoGain.connect(masterGain.gain);
+      lfo.start();
+
+      // Apply pending angle
+      if (pendingLidAngle !== null) {
+        currentAngle = pendingLidAngle;
+        pendingLidAngle = null;
+      }
+    }
+
+    // --- WebGL init ---
+    function initWebGL() {
+      const canvas = document.getElementById('scope');
+      canvas.width = window.innerWidth * devicePixelRatio;
+      canvas.height = window.innerHeight * devicePixelRatio;
+      canvas.style.width = window.innerWidth + 'px';
+      canvas.style.height = window.innerHeight + 'px';
+
+      gl = canvas.getContext('webgl');
+
+      // Compile shaders
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          console.error(gl.getShaderInfoLog(s));
+        }
+        return s;
+      }
+
+      const vs = compile(gl.VERTEX_SHADER, document.getElementById('vs').textContent);
+      const fs = compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent);
+
+      program = gl.createProgram();
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.useProgram(program);
+
+      // Full-screen quad (2 triangles)
+      const verts = new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]);
+      posBuffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+
+      const aPos = gl.getAttribLocation(program, 'aPos');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+      // Waveform texture
+      waveformTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, waveformTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      // Handle resize
+      window.addEventListener('resize', () => {
+        canvas.width = window.innerWidth * devicePixelRatio;
+        canvas.height = window.innerHeight * devicePixelRatio;
+        canvas.style.width = window.innerWidth + 'px';
+        canvas.style.height = window.innerHeight + 'px';
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      });
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    // --- Render loop ---
+    function render() {
+      if (!gl || !analyser) { requestAnimationFrame(render); return; }
+
+      analyser.getByteTimeDomainData(analyserData);
+
+      // Upload waveform as luminance texture
+      gl.bindTexture(gl.TEXTURE_2D, waveformTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, analyserData.length, 1, 0,
+                    gl.LUMINANCE, gl.UNSIGNED_BYTE, analyserData);
+
+      gl.clearColor(0.02, 0.02, 0.02, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      // Update HUD
+      document.getElementById('freqDisplay').textContent = currentFreq.toFixed(1) + ' Hz';
+      document.getElementById('angleDisplay').textContent = currentAngle.toFixed(1) + '°';
+      document.getElementById('volDisplay').textContent = Math.round(currentVolume * 100) + '%';
+
+      requestAnimationFrame(render);
+    }
+
+    // --- MIDI ---
+    function pitchBendToDegrees(value) {
+      return ((value - 8192) / 8191) * 180;
+    }
+
+    function handlePitchBend(channel, value) {
+      const degrees = pitchBendToDegrees(value);
+
+      if (channel === 3) {
+        // Lid angle → synth frequency + volume (silent below 15°, ramp 15°–20°)
+        currentAngle = degrees;
+        const freq = lidAngleToFreq(degrees);
+        const vol = lidAngleToVolume(degrees);
+        if (started) {
+          setFrequency(freq);
+          setVolume(vol);
+        } else {
+          pendingLidAngle = degrees;
+        }
+      }
+    }
+
+    function handleMidiMessage(event) {
+      const [status, data1, data2] = event.data;
+
+      // Pitch bend: 0xE0-0xEF
+      if (status >= 0xE0 && status <= 0xEF) {
+        const channel = status - 0xE0;
+        const value = (data2 << 7) | data1;
+        handlePitchBend(channel, value);
+      }
+
+      // CC messages
+      if (status >= 0xB0 && status <= 0xBF) {
+        const channel = status - 0xB0 + 1;
+        console.log(`MIDI CC ${data1} = ${data2} (ch ${channel})`);
+      }
+    }
+
+    function initMIDI() {
+      if (!navigator.requestMIDIAccess) {
+        document.getElementById('midiStatus').textContent = 'not supported';
+        return;
+      }
+
+      navigator.requestMIDIAccess().then(access => {
+        function connectInputs() {
+          let count = 0;
+          for (const input of access.inputs.values()) {
+            input.onmidimessage = handleMidiMessage;
+            console.log(`MIDI connected: ${input.name}`);
+            count++;
+          }
+          document.getElementById('midiStatus').textContent =
+            count > 0 ? `${count} device${count > 1 ? 's' : ''} connected` : 'no devices';
+        }
+        connectInputs();
+        access.onstatechange = connectInputs;
+      }).catch(err => {
+        console.warn('MIDI access denied:', err);
+        document.getElementById('midiStatus').textContent = 'denied';
+      });
+    }
+
+    // --- Stop ---
+    function stopAudio() {
+      if (!started) return;
+      started = false;
+
+      // Stop and disconnect all oscillators
+      if (oscillators) {
+        oscillators.forEach(osc => { try { osc.stop(); } catch(e) {} });
+        oscillators = null;
+      }
+
+      // Close audio context
+      if (audioCtx) {
+        audioCtx.close();
+        audioCtx = null;
+        analyser = null;
+        masterGain = null;
+        analyserData = null;
+      }
+
+      // Reset state
+      currentFreq = 80;
+      currentAngle = 0;
+      currentPitch = 0;
+      currentVolume = 0.35;
+      pendingLidAngle = null;
+
+      // Reset HUD
+      document.getElementById('freqDisplay').textContent = '80.0 Hz';
+      document.getElementById('angleDisplay').textContent = '0.0°';
+      document.getElementById('volDisplay').textContent = '35%';
+
+      // Show overlay, hide stop button
+      document.getElementById('overlay').style.display = 'flex';
+      document.getElementById('stopBtn').style.display = 'none';
+    }
+
+    // --- Start on click ---
+    document.getElementById('overlay').addEventListener('click', () => {
+      if (started) return;
+      started = true;
+      document.getElementById('overlay').style.display = 'none';
+      document.getElementById('stopBtn').style.display = 'block';
+
+      initAudio();
+      if (!gl) initWebGL();
+      initMIDI();
+      requestAnimationFrame(render);
+    });
+
+    document.getElementById('stopBtn').addEventListener('click', stopAudio);
+  </script>
+</body>
+</html>
