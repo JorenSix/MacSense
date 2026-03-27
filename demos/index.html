@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MacSense Demos</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      background: #0a0a0a;
+      color: #ff8c00;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Courier New', monospace;
+      padding: 48px 24px;
+    }
+
+    .scanline {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0, 0, 0, 0.15) 2px,
+        rgba(0, 0, 0, 0.15) 4px
+      );
+      z-index: 100;
+    }
+
+    header {
+      max-width: 720px;
+      margin: 0 auto 56px;
+      border-bottom: 1px solid #ff8c0033;
+      padding-bottom: 32px;
+    }
+
+    header h1 {
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: #ff8c00;
+      margin-bottom: 12px;
+    }
+
+    header h1::before {
+      content: '> ';
+      color: #ff8c0088;
+    }
+
+    header p {
+      font-size: 13px;
+      color: #ff8c0088;
+      line-height: 1.6;
+    }
+
+    .demos {
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .demo {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      padding: 20px 24px;
+      border: 1px solid #ff8c0018;
+      background: #0f0f0f;
+      transition: all 0.15s ease;
+      position: relative;
+    }
+
+    .demo:hover {
+      background: #1a1208;
+      border-color: #ff8c0044;
+    }
+
+    .demo:hover .demo-name::before {
+      color: #ff8c00;
+    }
+
+    .demo-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: #ff8c00;
+      margin-bottom: 6px;
+      letter-spacing: 0.05em;
+    }
+
+    .demo-name::before {
+      content: '$ ';
+      color: #ff8c0044;
+      font-weight: 400;
+      transition: color 0.15s ease;
+    }
+
+    .demo-desc {
+      font-size: 12px;
+      color: #ff8c0066;
+      line-height: 1.5;
+    }
+
+    .demo-tag {
+      display: inline-block;
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #ff8c0044;
+      border: 1px solid #ff8c0022;
+      padding: 2px 8px;
+      margin-top: 10px;
+    }
+
+    .demo:hover .demo-tag {
+      color: #ff8c0088;
+      border-color: #ff8c0044;
+    }
+
+    footer {
+      max-width: 720px;
+      margin: 56px auto 0;
+      padding-top: 24px;
+      border-top: 1px solid #ff8c0018;
+      font-size: 11px;
+      color: #ff8c0033;
+      letter-spacing: 0.1em;
+    }
+
+    footer::before {
+      content: '// ';
+    }
+
+    @media (max-width: 600px) {
+      body { padding: 32px 16px; }
+      .demo { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="scanline"></div>
+
+  <header>
+    <h1>MacSense Demos</h1>
+    <p>Hidden MacBook sensor experiments. Tilt, accelerate, tap — these demos exploit device motion, MIDI, and browser APIs to turn your laptop into an instrument.</p>
+  </header>
+
+  <div class="demos">
+
+    <a class="demo" href="beer-demo/index.html">
+      <div class="demo-name">beer-demo</div>
+      <div class="demo-desc">MIDI-driven water simulation. Tilt your MacBook and watch liquid slosh around in real time using accelerometer data piped through MIDI.</div>
+      <span class="demo-tag">midi · canvas · physics</span>
+    </a>
+
+    <a class="demo" href="synth-demo/index.html">
+      <div class="demo-name">synth-demo</div>
+      <div class="demo-desc">Oscilloscope-style synthesizer controlled via MIDI. Visualizes waveforms on a full-screen canvas with a retro scope aesthetic.</div>
+      <span class="demo-tag">midi · web audio · oscilloscope</span>
+    </a>
+
+    <a class="demo" href="paralax-demo/index.html">
+      <div class="demo-name">parallax-demo</div>
+      <div class="demo-desc">Depth-layered parallax window that responds to device orientation. Multiple planes shift at different rates to create a 3D peephole effect.</div>
+      <span class="demo-tag">parallax · motion · css</span>
+    </a>
+
+    <a class="demo" href="perspective-demo/index.html">
+      <div class="demo-name">perspective-demo</div>
+      <div class="demo-desc">CSS 3D perspective transforms driven by sensor input. A simple box rotates in perspective space based on how you tilt the device.</div>
+      <span class="demo-tag">css 3d · perspective · motion</span>
+    </a>
+
+    <a class="demo" href="sound-demo/demo.html">
+      <div class="demo-name">sound-demo</div>
+      <div class="demo-desc">Acceleration-triggered audio playback. Shake or tilt your MacBook to fire off sounds — a Wilhelm scream awaits the brave.</div>
+      <span class="demo-tag">accelerometer · audio · shake</span>
+    </a>
+
+  </div>
+
+  <footer>end of transmission</footer>
+
+</body>
+</html>

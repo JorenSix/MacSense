@@ -1,0 +1,10 @@
+[project]
+name = "apple-silicon-sensor-to-hw-hid"
+version = "0.1.0"
+description = "Translate Apple Silicon IMU sensors to HID mouse via Teensy serial"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "macimu @ git+https://github.com/olvvier/apple-silicon-accelerometer.git",
+    "pyserial>=3.5",
+]
