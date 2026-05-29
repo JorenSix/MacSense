@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 700" font-family="-apple-system, 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <marker id="arrowHid" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#e0e0e0"/>
+    </marker>
+    <linearGradient id="hwGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3a3a"/>
+      <stop offset="1" stop-color="#1f1f1f"/>
+    </linearGradient>
+    <linearGradient id="osGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f4f7a"/>
+      <stop offset="1" stop-color="#0f3050"/>
+    </linearGradient>
+    <linearGradient id="pyGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d7d46"/>
+      <stop offset="1" stop-color="#175a2a"/>
+    </linearGradient>
+    <linearGradient id="apiGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a85a1e"/>
+      <stop offset="1" stop-color="#6e3a10"/>
+    </linearGradient>
+    <linearGradient id="teensyGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8a3a3a"/>
+      <stop offset="1" stop-color="#581d1d"/>
+    </linearGradient>
+    <linearGradient id="targetGradH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7a3a8a"/>
+      <stop offset="1" stop-color="#4a1d58"/>
+    </linearGradient>
+    <style>
+      .box-title { font-size: 16px; font-weight: 600; fill: #fff; }
+      .box-sub   { font-size: 11px; fill: #d8d8d8; }
+      .edge-lbl  { font-size: 11px; fill: #cfcfcf; }
+      .col-title { font-size: 18px; font-weight: 700; fill: #fff; letter-spacing: 0.04em; }
+      .col-sub   { font-size: 12px; fill: #aaa; }
+      .lane-lbl  { font-size: 10px; font-weight: 600; fill: #888; letter-spacing: 0.12em; }
+    </style>
+  </defs>
+
+  <rect width="1100" height="700" fill="#0a0a0a"/>
+
+  <!-- Column dividers / titles -->
+  <line x1="550" y1="20" x2="550" y2="680" stroke="#222" stroke-dasharray="4 4"/>
+  <text x="275" y="40" text-anchor="middle" class="col-title">A · Direct API</text>
+  <text x="275" y="60" text-anchor="middle" class="col-sub">Python → Quartz CGEvent</text>
+  <text x="825" y="40" text-anchor="middle" class="col-title">B · Teensy HID loop</text>
+  <text x="825" y="60" text-anchor="middle" class="col-sub">Serial → real USB HID device</text>
+
+  <!-- Lane labels (left edge) -->
+  <text x="20" y="110" class="lane-lbl">HARDWARE</text>
+  <text x="20" y="200" class="lane-lbl">OS</text>
+  <text x="20" y="310" class="lane-lbl">USER SPACE</text>
+  <text x="20" y="430" class="lane-lbl">TRANSPORT</text>
+  <text x="20" y="560" class="lane-lbl">TARGET</text>
+
+  <!-- ============================================================ -->
+  <!-- COLUMN A: Direct API                                          -->
+  <!-- ============================================================ -->
+
+  <!-- Hardware -->
+  <g transform="translate(155,90)">
+    <rect width="240" height="50" rx="8" fill="url(#hwGradH)" stroke="#555"/>
+    <text x="120" y="22" text-anchor="middle" class="box-title">MacBook IMU</text>
+    <text x="120" y="38" text-anchor="middle" class="box-sub">accel · gyro · lid angle</text>
+  </g>
+  <line x1="275" y1="140" x2="275" y2="180" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+
+  <!-- OS -->
+  <g transform="translate(155,180)">
+    <rect width="240" height="50" rx="8" fill="url(#osGradH)" stroke="#3a6a8a"/>
+    <text x="120" y="22" text-anchor="middle" class="box-title">macOS IOKit HID</text>
+    <text x="120" y="38" text-anchor="middle" class="box-sub">undocumented SPU · sudo</text>
+  </g>
+  <line x1="275" y1="230" x2="275" y2="290" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+
+  <!-- Python script -->
+  <g transform="translate(135,290)">
+    <rect width="280" height="60" rx="8" fill="url(#pyGradH)" stroke="#3aa05a"/>
+    <text x="140" y="24" text-anchor="middle" class="box-title">main.py mouse</text>
+    <text x="140" y="42" text-anchor="middle" class="box-sub">macimu → map to dx/dy</text>
+    <text x="140" y="56" text-anchor="middle" class="box-sub">click on accel spike</text>
+  </g>
+  <line x1="275" y1="350" x2="275" y2="410" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+  <text x="285" y="385" class="edge-lbl">CGEventPost</text>
+
+  <!-- Direct API -->
+  <g transform="translate(135,410)">
+    <rect width="280" height="60" rx="8" fill="url(#apiGradH)" stroke="#c47a3a"/>
+    <text x="140" y="24" text-anchor="middle" class="box-title">Quartz CGEvent API</text>
+    <text x="140" y="42" text-anchor="middle" class="box-sub">kCGEventMouseMoved</text>
+    <text x="140" y="56" text-anchor="middle" class="box-sub">needs Accessibility permission</text>
+  </g>
+  <line x1="275" y1="470" x2="275" y2="540" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+
+  <!-- Target -->
+  <g transform="translate(135,540)">
+    <rect width="280" height="80" rx="8" fill="url(#targetGradH)" stroke="#9a5aac"/>
+    <text x="140" y="26" text-anchor="middle" class="box-title">macOS cursor</text>
+    <text x="140" y="46" text-anchor="middle" class="box-sub">apps that trust synthetic events</text>
+    <text x="140" y="64" text-anchor="middle" class="box-sub" fill="#ffb0b0">many games ignore CGEvent</text>
+  </g>
+
+  <!-- ============================================================ -->
+  <!-- COLUMN B: Teensy HID loop                                     -->
+  <!-- ============================================================ -->
+
+  <!-- Hardware -->
+  <g transform="translate(705,90)">
+    <rect width="240" height="50" rx="8" fill="url(#hwGradH)" stroke="#555"/>
+    <text x="120" y="22" text-anchor="middle" class="box-title">MacBook IMU</text>
+    <text x="120" y="38" text-anchor="middle" class="box-sub">accel · gyro · lid angle</text>
+  </g>
+  <line x1="825" y1="140" x2="825" y2="180" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+
+  <!-- OS -->
+  <g transform="translate(705,180)">
+    <rect width="240" height="50" rx="8" fill="url(#osGradH)" stroke="#3a6a8a"/>
+    <text x="120" y="22" text-anchor="middle" class="box-title">macOS IOKit HID</text>
+    <text x="120" y="38" text-anchor="middle" class="box-sub">undocumented SPU · sudo</text>
+  </g>
+  <line x1="825" y1="230" x2="825" y2="290" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+
+  <!-- Python script -->
+  <g transform="translate(685,290)">
+    <rect width="280" height="60" rx="8" fill="url(#pyGradH)" stroke="#3aa05a"/>
+    <text x="140" y="24" text-anchor="middle" class="box-title">main.py (hw-hid)</text>
+    <text x="140" y="42" text-anchor="middle" class="box-sub">macimu → dx/dy</text>
+    <text x="140" y="56" text-anchor="middle" class="box-sub">writes ASCII commands</text>
+  </g>
+  <line x1="825" y1="350" x2="825" y2="410" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+  <text x="835" y="375" class="edge-lbl">USB serial — 115200 baud</text>
+  <text x="835" y="390" class="edge-lbl">"diff dx dy" · "click" · "scroll n"</text>
+
+  <!-- Teensy firmware -->
+  <g transform="translate(685,410)">
+    <rect width="280" height="80" rx="8" fill="url(#teensyGradH)" stroke="#c47a7a"/>
+    <text x="140" y="24" text-anchor="middle" class="box-title">Teensy 4.x firmware</text>
+    <text x="140" y="42" text-anchor="middle" class="box-sub">parses serial · Mouse.move()</text>
+    <text x="140" y="56" text-anchor="middle" class="box-sub">chunks ±127 per HID report</text>
+    <text x="140" y="72" text-anchor="middle" class="box-sub">enumerates as real USB HID</text>
+  </g>
+  <line x1="825" y1="490" x2="825" y2="540" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrowHid)"/>
+  <text x="835" y="520" class="edge-lbl">USB HID report (boot mouse)</text>
+
+  <!-- Target -->
+  <g transform="translate(685,540)">
+    <rect width="280" height="80" rx="8" fill="url(#targetGradH)" stroke="#9a5aac"/>
+    <text x="140" y="26" text-anchor="middle" class="box-title">Any host · any OS</text>
+    <text x="140" y="46" text-anchor="middle" class="box-sub">indistinguishable from a real mouse</text>
+    <text x="140" y="64" text-anchor="middle" class="box-sub" fill="#b8ffb0">works in games &amp; locked-down apps</text>
+  </g>
+</svg>

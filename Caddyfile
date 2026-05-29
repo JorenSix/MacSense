@@ -1,0 +1,9 @@
+{
+	admin off
+	auto_https off
+}
+
+:6767 {
+	root * .
+	file_server
+}

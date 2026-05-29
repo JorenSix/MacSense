@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 620" font-family="-apple-system, 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#e0e0e0"/>
+    </marker>
+    <linearGradient id="hwGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3a3a"/>
+      <stop offset="1" stop-color="#1f1f1f"/>
+    </linearGradient>
+    <linearGradient id="osGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f4f7a"/>
+      <stop offset="1" stop-color="#0f3050"/>
+    </linearGradient>
+    <linearGradient id="pyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d7d46"/>
+      <stop offset="1" stop-color="#175a2a"/>
+    </linearGradient>
+    <linearGradient id="midiGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a85a1e"/>
+      <stop offset="1" stop-color="#6e3a10"/>
+    </linearGradient>
+    <linearGradient id="browserGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7a3a8a"/>
+      <stop offset="1" stop-color="#4a1d58"/>
+    </linearGradient>
+    <style>
+      .box-title { font-size: 18px; font-weight: 600; fill: #fff; }
+      .box-sub   { font-size: 12px; fill: #d8d8d8; }
+      .edge-lbl  { font-size: 12px; fill: #cfcfcf; }
+      .lane-lbl  { font-size: 11px; font-weight: 600; fill: #888; letter-spacing: 0.12em; }
+    </style>
+  </defs>
+
+  <rect width="900" height="620" fill="#0a0a0a"/>
+
+  <!-- Lane separators -->
+  <line x1="0" y1="115" x2="900" y2="115" stroke="#222" stroke-dasharray="4 4"/>
+  <line x1="0" y1="265" x2="900" y2="265" stroke="#222" stroke-dasharray="4 4"/>
+  <line x1="0" y1="415" x2="900" y2="415" stroke="#222" stroke-dasharray="4 4"/>
+
+  <text x="20" y="30"  class="lane-lbl">HARDWARE</text>
+  <text x="20" y="135" class="lane-lbl">OPERATING SYSTEM</text>
+  <text x="20" y="285" class="lane-lbl">USER SPACE / BRIDGE</text>
+  <text x="20" y="435" class="lane-lbl">BROWSER</text>
+
+  <!-- 1. Hardware: MacBook IMU -->
+  <g transform="translate(330,40)">
+    <rect width="240" height="60" rx="10" fill="url(#hwGrad)" stroke="#555"/>
+    <text x="120" y="26" text-anchor="middle" class="box-title">MacBook IMU</text>
+    <text x="120" y="46" text-anchor="middle" class="box-sub">accelerometer · gyro · lid angle · ALS</text>
+  </g>
+
+  <!-- arrow 1 -->
+  <line x1="450" y1="100" x2="450" y2="155" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="460" y="130" class="edge-lbl">~800 Hz HID reports</text>
+
+  <!-- 2. OS: IOKit HID -->
+  <g transform="translate(330,160)">
+    <rect width="240" height="70" rx="10" fill="url(#osGrad)" stroke="#3a6a8a"/>
+    <text x="120" y="28" text-anchor="middle" class="box-title">macOS IOKit HID</text>
+    <text x="120" y="48" text-anchor="middle" class="box-sub">undocumented SPU device</text>
+    <text x="120" y="63" text-anchor="middle" class="box-sub">requires sudo</text>
+  </g>
+
+  <!-- arrow 2 -->
+  <line x1="450" y1="230" x2="450" y2="305" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="460" y="270" class="edge-lbl">raw HID buffers</text>
+
+  <!-- 3. Python driver -->
+  <g transform="translate(330,310)">
+    <rect width="240" height="70" rx="10" fill="url(#pyGrad)" stroke="#3aa05a"/>
+    <text x="120" y="28" text-anchor="middle" class="box-title">macimu (Python)</text>
+    <text x="120" y="48" text-anchor="middle" class="box-sub">parse · scale · fuse</text>
+    <text x="120" y="63" text-anchor="middle" class="box-sub">expose IMU samples</text>
+  </g>
+
+  <!-- arrow 3 -->
+  <line x1="450" y1="380" x2="450" y2="455" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="460" y="420" class="edge-lbl">pitch bend · CC</text>
+
+  <!-- 4. Virtual MIDI port -->
+  <g transform="translate(280,460)">
+    <rect width="340" height="60" rx="10" fill="url(#midiGrad)" stroke="#c47a3a"/>
+    <text x="170" y="26" text-anchor="middle" class="box-title">Virtual MIDI port</text>
+    <text x="170" y="46" text-anchor="middle" class="box-sub">"apple-silicon-sensors" · CoreMIDI</text>
+  </g>
+
+  <!-- arrow 4 -->
+  <line x1="450" y1="520" x2="450" y2="555" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- 5. Browser -->
+  <g transform="translate(230,560)">
+    <rect width="440" height="50" rx="10" fill="url(#browserGrad)" stroke="#9a5aac"/>
+    <text x="220" y="22" text-anchor="middle" class="box-title">Browser — Web MIDI API</text>
+    <text x="220" y="40" text-anchor="middle" class="box-sub">HTML · CSS 3D · Canvas · Web Audio</text>
+  </g>
+
+  <!-- Side branch: other consumers from the virtual MIDI port -->
+  <line x1="620" y1="490" x2="780" y2="490" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="700" y="482" text-anchor="middle" class="edge-lbl">also</text>
+  <g transform="translate(780,460)">
+    <rect width="100" height="60" rx="10" fill="#2a2a2a" stroke="#555"/>
+    <text x="50" y="28" text-anchor="middle" class="box-title" font-size="13">DAW</text>
+    <text x="50" y="46" text-anchor="middle" class="box-sub">mot · MIDI Monitor</text>
+  </g>
+
+  <!-- Side branch: EMI-kit feeding the virtual MIDI port over OSC -->
+  <g transform="translate(20,460)">
+    <rect width="240" height="60" rx="10" fill="#222" stroke="#555"/>
+    <text x="120" y="26" text-anchor="middle" class="box-title" font-size="14">EMI-kit (ESP32 IMU)</text>
+    <text x="120" y="46" text-anchor="middle" class="box-sub">OSC over WiFi → MIDI</text>
+  </g>
+  <line x1="260" y1="490" x2="280" y2="490" stroke="#e0e0e0" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

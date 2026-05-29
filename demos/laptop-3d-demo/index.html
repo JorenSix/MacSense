@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D Laptop — Lid Mirror</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0a0a0a;
+      overflow: hidden;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      color: #00ffaa;
+    }
+
+    #three-container {
+      position: fixed;
+      inset: 0;
+    }
+
+    #three-container canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #hud {
+      position: fixed;
+      top: 24px;
+      left: 28px;
+      line-height: 1.4;
+      text-shadow: 0 0 8px #00ffaa88, 0 0 20px #00ffaa44;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #stateLabel {
+      font-size: 40px;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      line-height: 1.1;
+    }
+
+    #hudMeta {
+      margin-top: 14px;
+      font-size: 13px;
+      line-height: 1.8;
+    }
+
+    #hudMeta .k {
+      opacity: 0.5;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      margin-right: 6px;
+    }
+
+    #hudMeta .v {
+      font-variant-numeric: tabular-nums;
+    }
+
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      cursor: pointer;
+    }
+
+    #overlay span {
+      font-size: 24px;
+      color: #00ffaa;
+      text-shadow: 0 0 12px #00ffaa88, 0 0 30px #00ffaa44;
+      letter-spacing: 0.05em;
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="three-container"></div>
+
+  <div id="hud">
+    <div id="stateLabel">open</div>
+    <div id="hudMeta">
+      <div><span class="k">lid</span><span class="v" id="lidVal">90.0°</span></div>
+      <div><span class="k">midi</span><span class="v" id="midiStatus">waiting...</span></div>
+    </div>
+  </div>
+
+  <div id="overlay">
+    <span>click to start</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // --- State ---
+    let targetLidAngle = 90;
+    let currentLidAngle = 90;
+
+    // --- DOM refs ---
+    const stateLabel = document.getElementById('stateLabel');
+    const lidValEl = document.getElementById('lidVal');
+    const midiStatusEl = document.getElementById('midiStatus');
+    const overlay = document.getElementById('overlay');
+    const container = document.getElementById('three-container');
+
+    // --- Lid angle → label ---
+    function lidAngleToLabel(deg) {
+      if (deg < 20)   return 'closed';
+      if (deg < 70)   return 'medium closed';
+      if (deg <= 110) return 'open';
+      return 'stretched';
+    }
+
+    function updateHud(deg) {
+      stateLabel.textContent = lidAngleToLabel(deg);
+      lidValEl.textContent = deg.toFixed(1) + '°';
+    }
+
+    // --- Three.js scene ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a0a);
+
+    const camera = new THREE.PerspectiveCamera(
+      45, window.innerWidth / window.innerHeight, 0.1, 100
+    );
+    camera.position.set(4, 3, 6);
+    camera.lookAt(0, 0.6, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    container.appendChild(renderer.domElement);
+
+    // Lights
+    scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    keyLight.position.set(5, 8, 4);
+    scene.add(keyLight);
+
+    const rim = new THREE.PointLight(0x00ffaa, 0.4, 20);
+    rim.position.set(-3, 2, 3);
+    scene.add(rim);
+
+    // Materials
+    const aluminum = new THREE.MeshStandardMaterial({
+      color: 0xb8b8bc,
+      metalness: 0.7,
+      roughness: 0.35,
+    });
+
+    const screenMat = new THREE.MeshBasicMaterial({ color: 0x0a1a14 });
+
+    // Base
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.18, 2.8),
+      aluminum
+    );
+    base.position.set(0, 0.09, 0);
+    scene.add(base);
+
+    // Lid pivot (hinge at top-back edge of base)
+    const lidPivot = new THREE.Group();
+    lidPivot.position.set(0, 0.18, -1.4);
+    scene.add(lidPivot);
+
+    // Lid mesh — extends forward (+Z) from the pivot in local frame
+    const lid = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.12, 2.7),
+      aluminum
+    );
+    lid.position.set(0, 0.06, 1.35);
+    lidPivot.add(lid);
+
+    // Screen face — front (toward viewer) face of the lid in local frame
+    // After lid opens to ~90°, this face is what the user "sees" on screen
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.7, 2.5),
+      screenMat
+    );
+    // Sit just in front of the lid's +Y face in lid-local frame
+    screen.position.set(0, 0.07, 1.35);
+    screen.rotation.x = -Math.PI / 2; // face up in closed pose; rotates with pivot
+    lidPivot.add(screen);
+
+    // --- Resize ---
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // --- Render loop ---
+    function animate() {
+      currentLidAngle += (targetLidAngle - currentLidAngle) * 0.2;
+      // Rotation: 0° = lid flat on base (closed), 90° = vertical, 130° = leaned back.
+      // With pivot at back edge and lid extending +Z in local space, a negative X
+      // rotation lifts the front edge upward.
+      lidPivot.rotation.x = -THREE.MathUtils.degToRad(currentLidAngle);
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    // Initial HUD
+    updateHud(currentLidAngle);
+
+    // --- MIDI ---
+    function pitchBendToDegrees(value) {
+      return ((value - 8192) / 8191) * 180;
+    }
+
+    function handleMidiMessage(event) {
+      const [status, data1, data2] = event.data;
+      if (status >= 0xE0 && status <= 0xEF) {
+        const channel = status - 0xE0;
+        const value = (data2 << 7) | data1;
+        if (channel === 3) {
+          const degrees = pitchBendToDegrees(value);
+          targetLidAngle = degrees;
+          updateHud(degrees);
+        }
+      }
+    }
+
+    function initMIDI() {
+      if (!navigator.requestMIDIAccess) {
+        midiStatusEl.textContent = 'not supported';
+        return;
+      }
+      navigator.requestMIDIAccess().then(access => {
+        function connectInputs() {
+          let count = 0;
+          for (const input of access.inputs.values()) {
+            input.onmidimessage = handleMidiMessage;
+            console.log(`MIDI connected: ${input.name}`);
+            count++;
+          }
+          midiStatusEl.textContent =
+            count > 0 ? `${count} device${count > 1 ? 's' : ''}` : 'no devices';
+        }
+        connectInputs();
+        access.onstatechange = connectInputs;
+      }).catch(err => {
+        console.warn('MIDI access denied:', err);
+        midiStatusEl.textContent = 'denied';
+      });
+    }
+
+    // --- Start on click ---
+    overlay.addEventListener('click', () => {
+      overlay.style.display = 'none';
+      initMIDI();
+    });
+  </script>
+</body>
+</html>

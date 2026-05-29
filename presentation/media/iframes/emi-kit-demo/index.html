@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EMI-kit · live MIDI chart</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+
+      html, body {
+        width: 100%;
+        height: 100%;
+        background: #0a0a0a;
+        color: #e0e0e0;
+        font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Courier New', monospace;
+        overflow: hidden;
+      }
+
+      .grid {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr 1fr;
+        gap: 1px;
+        background: #1a1a1a;
+      }
+
+      .panel {
+        position: relative;
+        background: #0a0a0a;
+        overflow: hidden;
+      }
+
+      .panel canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .panel .label {
+        position: absolute;
+        top: 12px;
+        left: 14px;
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        opacity: 0.65;
+        z-index: 2;
+        pointer-events: none;
+      }
+
+      .panel .value {
+        position: absolute;
+        bottom: 10px;
+        right: 14px;
+        font-size: 10px;
+        opacity: 0.45;
+        z-index: 2;
+        pointer-events: none;
+        font-variant-numeric: tabular-nums;
+      }
+
+      #status {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        opacity: 0.55;
+        z-index: 10;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+      }
+
+      .pitch .label { color: #f4a957; }
+      .yaw   .label { color: #00ffaa; }
+      .roll  .label { color: #7ab8ff; }
+      .tap   .label { color: #ff4f6d; }
+    </style>
+  </head>
+  <body>
+    <div class="grid">
+      <div class="panel pitch">
+        <span class="label">Pitch · CC 80</span>
+        <canvas></canvas>
+        <span class="value" data-val="pitch">—</span>
+      </div>
+      <div class="panel yaw">
+        <span class="label">Yaw · CC 81</span>
+        <canvas></canvas>
+        <span class="value" data-val="yaw">—</span>
+      </div>
+      <div class="panel roll">
+        <span class="label">Roll · CC 82</span>
+        <canvas></canvas>
+        <span class="value" data-val="roll">—</span>
+      </div>
+      <div class="panel tap">
+        <span class="label">Tap · Note On C3</span>
+        <canvas></canvas>
+        <span class="value" data-val="tap">no taps yet</span>
+      </div>
+    </div>
+    <div id="status">waiting for MIDI input…</div>
+
+    <script>
+      const WINDOW_MS = 4_000; // shorter window → faster scroll, snappier feel
+      const TAP_NOTE = 60; // C3 per EMI-kit slide
+      const TAP_MIN_FLASH_MS = 120; // every tap stays visible at least this long
+      const COLORS = {
+        pitch: '#f4a957',
+        yaw:   '#00ffaa',
+        roll:  '#7ab8ff',
+        tap:   '#ff4f6d',
+      };
+
+      const buffers = { pitch: [], yaw: [], roll: [] };
+      const lastValue = { pitch: null, yaw: null, roll: null };
+      let tapBrightness = 0;
+      let tapFlashUntil = 0; // floor: keep flash full until this timestamp
+      let lastTapAt = null;
+      let tapCount = 0;
+      let lastSeenAt = null;
+      let inputName = null;
+
+      // ---- Canvas setup ----------------------------------------------------
+
+      const panels = {
+        pitch: document.querySelector('.panel.pitch canvas'),
+        yaw:   document.querySelector('.panel.yaw canvas'),
+        roll:  document.querySelector('.panel.roll canvas'),
+        tap:   document.querySelector('.panel.tap canvas'),
+      };
+      const ctx = {};
+      for (const key in panels) ctx[key] = panels[key].getContext('2d');
+
+      function resizeCanvas(canvas) {
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        canvas.width  = Math.max(1, Math.floor(w * dpr));
+        canvas.height = Math.max(1, Math.floor(h * dpr));
+        canvas.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      function resizeAll() {
+        for (const key in panels) resizeCanvas(panels[key]);
+      }
+      window.addEventListener('resize', resizeAll);
+      if (window.ResizeObserver) {
+        const ro = new ResizeObserver(resizeAll);
+        for (const key in panels) ro.observe(panels[key]);
+      }
+      resizeAll();
+
+      // ---- MIDI ------------------------------------------------------------
+
+      function onMessage(e) {
+        const [status, d1, d2] = e.data;
+        lastSeenAt = performance.now();
+
+        // CC: 0xB0..0xBF
+        if (status >= 0xB0 && status <= 0xBF) {
+          let key = null;
+          if (d1 === 80) key = 'pitch';
+          else if (d1 === 81) key = 'yaw';
+          else if (d1 === 82) key = 'roll';
+          if (key) {
+            const t = lastSeenAt;
+            const buf = buffers[key];
+            buf.push({ t, v: d2 });
+            // trim old samples
+            const cutoff = t - WINDOW_MS;
+            while (buf.length && buf[0].t < cutoff) buf.shift();
+            lastValue[key] = d2;
+          }
+          return;
+        }
+
+        // Note On: 0x90..0x9F with velocity > 0 (velocity 0 == note off)
+        if (status >= 0x90 && status <= 0x9F && d2 > 0) {
+          if (d1 === TAP_NOTE) {
+            tapBrightness = 1.0;
+            tapFlashUntil = lastSeenAt + TAP_MIN_FLASH_MS;
+            lastTapAt = lastSeenAt;
+            tapCount++;
+          }
+        }
+      }
+
+      function attachInputs(access) {
+        let any = null;
+        for (const input of access.inputs.values()) {
+          input.onmidimessage = onMessage;
+          if (!any) any = input.name;
+        }
+        inputName = any;
+      }
+
+      if (navigator.requestMIDIAccess) {
+        navigator.requestMIDIAccess()
+          .then((access) => {
+            attachInputs(access);
+            access.onstatechange = () => attachInputs(access);
+          })
+          .catch((err) => {
+            document.getElementById('status').textContent =
+              'MIDI denied · ' + (err && err.message ? err.message : 'no access');
+          });
+      } else {
+        document.getElementById('status').textContent =
+          'Web MIDI not supported in this browser';
+      }
+
+      // ---- Rendering -------------------------------------------------------
+
+      function drawTrace(key) {
+        const canvas = panels[key];
+        const c = ctx[key];
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+
+        c.clearRect(0, 0, w, h);
+
+        // background grid
+        c.strokeStyle = 'rgba(255,255,255,0.04)';
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(0, h / 2);
+        c.lineTo(w, h / 2);
+        c.stroke();
+
+        // value range axis (light dotted at top/bottom)
+        c.strokeStyle = 'rgba(255,255,255,0.06)';
+        c.beginPath();
+        c.moveTo(0, h * 0.08);
+        c.lineTo(w, h * 0.08);
+        c.moveTo(0, h * 0.92);
+        c.lineTo(w, h * 0.92);
+        c.stroke();
+
+        const buf = buffers[key];
+        if (buf.length < 2) return;
+
+        const now = performance.now();
+        const t0 = now - WINDOW_MS;
+
+        c.strokeStyle = COLORS[key];
+        c.lineWidth = 1.5;
+        c.lineJoin = 'round';
+        c.lineCap = 'round';
+        c.beginPath();
+        let started = false;
+        for (let i = 0; i < buf.length; i++) {
+          const { t, v } = buf[i];
+          const x = ((t - t0) / WINDOW_MS) * w;
+          // MIDI 0..127 → bottom..top with 8% inset
+          const y = h * 0.92 - (v / 127) * h * 0.84;
+          if (!started) { c.moveTo(x, y); started = true; }
+          else c.lineTo(x, y);
+        }
+        c.stroke();
+
+        // most recent sample dot
+        const last = buf[buf.length - 1];
+        const lx = ((last.t - t0) / WINDOW_MS) * w;
+        const ly = h * 0.92 - (last.v / 127) * h * 0.84;
+        c.fillStyle = COLORS[key];
+        c.beginPath();
+        c.arc(lx, ly, 2.5, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      function drawTap() {
+        const canvas = panels.tap;
+        const c = ctx.tap;
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+
+        c.clearRect(0, 0, w, h);
+
+        // hold full during the minimum-visible floor, then decay quickly
+        if (performance.now() < tapFlashUntil) {
+          tapBrightness = 1.0;
+        } else {
+          tapBrightness *= 0.80;
+          if (tapBrightness < 0.001) tapBrightness = 0;
+        }
+
+        // pad fill — full square lights up
+        if (tapBrightness > 0) {
+          c.fillStyle = COLORS.tap;
+          c.globalAlpha = tapBrightness;
+          c.fillRect(0, 0, w, h);
+          c.globalAlpha = 1;
+        }
+
+        // ring outline so the panel reads as a pad even when dim
+        c.strokeStyle = 'rgba(255,79,109,0.35)';
+        c.lineWidth = 1;
+        c.strokeRect(0.5, 0.5, w - 1, h - 1);
+      }
+
+      function fmtAgo(ms) {
+        if (ms == null) return '—';
+        if (ms < 1000) return Math.round(ms) + ' ms';
+        return (ms / 1000).toFixed(1) + ' s';
+      }
+
+      function updateStatus(now) {
+        const el = document.getElementById('status');
+        if (!navigator.requestMIDIAccess) return;
+        if (!inputName) {
+          el.textContent = 'waiting for MIDI input…';
+          return;
+        }
+        const age = lastSeenAt == null ? null : now - lastSeenAt;
+        el.textContent = `MIDI: ${inputName} · last ${fmtAgo(age)} ago`;
+      }
+
+      function updateValueLabels(now) {
+        for (const key of ['pitch', 'yaw', 'roll']) {
+          const el = document.querySelector(`[data-val="${key}"]`);
+          el.textContent = lastValue[key] == null ? '—' : String(lastValue[key]);
+        }
+        const tapEl = document.querySelector('[data-val="tap"]');
+        if (lastTapAt == null) {
+          tapEl.textContent = 'no taps yet';
+        } else {
+          tapEl.textContent = tapCount + ' taps · last ' + fmtAgo(now - lastTapAt) + ' ago';
+        }
+      }
+
+      function frame() {
+        const now = performance.now();
+        // trim each buffer to the visible window even when no new sample arrives
+        const cutoff = now - WINDOW_MS;
+        for (const key of ['pitch', 'yaw', 'roll']) {
+          const buf = buffers[key];
+          while (buf.length && buf[0].t < cutoff) buf.shift();
+        }
+        drawTrace('pitch');
+        drawTrace('yaw');
+        drawTrace('roll');
+        drawTap();
+        updateStatus(now);
+        updateValueLabels(now);
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>How closed is your MacBook? Getting sensor data in your browser</title>
+
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reset.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/theme/black.css"
+      id="theme"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/highlight/monokai.css"
+    />
+    <style>
+      .reveal .demo-caption {
+        position: absolute;
+        bottom: 4vh;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(0, 0, 0, 0.7);
+        padding: 0.6em 1.2em;
+        border-radius: 6px;
+        font-size: 0.7em;
+      }
+      .reveal section.has-dark-background h1,
+      .reveal section.has-dark-background h2,
+      .reveal section.has-dark-background h3 {
+        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+      }
+      .reveal pre code {
+        max-height: 60vh;
+      }
+      .reveal .small {
+        font-size: 0.7em;
+      }
+      .reveal .two-col {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 2em;
+        text-align: left;
+      }
+      .reveal section.fit-img {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        gap: 0.4em;
+      }
+      .reveal section.fit-img h2 {
+        margin: 0;
+        font-size: 1.4em;
+      }
+      .reveal section.fit-img img {
+        min-height: 0;
+        flex: 0 1 auto;
+        width: auto;
+        height: auto;
+        max-width: 100%;
+        max-height: calc(100% - 5em);
+        object-fit: contain;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="reveal">
+      <div class="slides">
+
+        <!-- ============================================================ -->
+        <!-- OPENING · 3D LAPTOP                                           -->
+        <!-- ============================================================ -->
+        <section
+          data-background-iframe="../demos/laptop-3d-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            How closed is your MacBook? <br>  <small>Joren </small>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- 2 · SYNTH                                                     -->
+        <!-- ============================================================ -->
+        <section
+          data-background-iframe="../demos/synth-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Lid angle → synth
+          </div>
+        </section>
+
+        <section>
+          <h3>What we'll cover</h3>
+          <ol style="text-align: left">
+            <li>The lid-angle sensor</li>
+            <li>The IMU: inertial measurement unit</li>
+            <li>How the demos actually work</li>
+            <li>Demo: a movement sensor into the browser (EMI-kit)</li>
+            <li>Takeaways</li>
+          </ol>
+          <p class="small">~20 min + 10 min questions</p>
+        </section>
+
+
+        <!-- ============================================================ -->
+        <!-- 1. LID SENSOR DEMO                                            -->
+        <!-- ============================================================ -->
+        <section>
+          <h2>1 · The lid sensor</h2>
+          <p>How closed is your MacBook — literally?</p>
+          <ul>
+            <li>Apple Silicon MacBooks report a lid hinge angle</li>
+            <li>Exposed via IOKit HID, undocumented</li>
+            <li>0° = closed, ~130° = fully open</li>
+          </ul>
+        </section>
+
+
+
+        <!-- ============================================================ -->
+        <!-- 2. ACCELEROMETER DEMO                                         -->
+        <!-- ============================================================ -->
+        <section>
+          <h2>2 · The accelerometer</h2>
+          <ul>
+            <li>3-axis accelerometer + 3-axis gyroscope</li>
+            <li>Sampled at ~800 Hz</li>
+            <li>To keep iPad mainboard the same?</li>
+            <li>Originally there for Sudden Motion Sensor / orientation</li>
+          </ul>
+        </section>
+
+        <section
+          data-background-iframe="../demos/laptop-orientation/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Yaw, roll, pitch → 3D laptop mirror
+          </div>
+        </section>
+
+        <section
+          data-background-iframe="../demos/paralax-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Pitch and yaw → parallax scene
+          </div>
+        </section>
+
+        <section
+          data-background-iframe="../demos/beer-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Tilt-reactive beer — the iBeer tribute
+          </div>
+        </section>
+
+        <section
+          data-background-iframe="../demos/sound-demo/demo.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Acceleration spike → Wilhelm scream
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- 3. HOW DEMOS WORK                                             -->
+        <!-- ============================================================ -->
+        <section class="fit-img">
+          <h2>3 · How the demos actually work</h2>
+          <img
+            src="media/images/macsense-pipeline.svg"
+            alt="MacSense pipeline: MacBook IMU → IOKit HID → macimu → virtual MIDI port → browser"
+          />
+        </section>
+
+        <section>
+          <h3>Why MIDI?</h3>
+          <div class="two-col">
+            <div>
+              <h4>Platform independent</h4>
+              <p class="small">
+                Works on macOS, Linux. Virtual ports everywhere.
+                Any DAW or tool can listen in.
+              </p>
+              <p> Proper Windows support is coming (after +40 years..)</p>
+            </div>
+            <div>
+              <h4>Web-API compatible</h4>
+              <p class="small">
+                Web MIDI is shipping in Chrome / Edge.
+                No drivers, no native add-ons, no permissions popups beyond a prompt.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3>Why MIDI?</h3>
+          <div class="two-col">
+            <div>
+              <h4>Fast paths, well optimized</h4>
+              <p class="small">
+                Forty years of tooling. Low latency, low jitter,
+                hardware acceleration in many stacks.
+              </p>
+            </div>
+            <div>
+              <h4>Well supported</h4>
+              <p class="small">
+                Every language has bindings. Every DAW speaks it.
+                Monitors, routers, mappers — all off the shelf.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3>The minimal browser side</h3>
+                 <p>Web Midi API support needed</p>
+          <pre><code class="language-javascript" data-trim>
+const midi = await navigator.requestMIDIAccess();
+
+for (const input of midi.inputs.values()) {
+  input.onmidimessage = (e) => {
+    const [status, lsb, msb] = e.data;
+    if ((status & 0xf0) === 0xe0) {
+      const value = ((msb << 7) | lsb) - 8192; // -8192..8191
+      updateScene(value);
+    }
+  };
+}
+          </code></pre>
+          <p class="small">That's it. No framework, no build step.</p>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- 4. MOVEMENT SENSOR INTO THE BROWSER                           -->
+        <!-- ============================================================ -->
+        <section>
+          <h2>4 · Movement sensor → browser</h2>
+          <p>Same idea, off-the-shelf hardware.</p>
+        </section>
+
+        <section>
+          <h3>IPEM EMI-kit</h3>
+          <div class="two-col" style="align-items: center;">
+            <div>
+              <ul>
+                <li>Open-source, ~€30–50</li>
+                <li>ESP32 + 6-axis IMU (M5StickC Plus2)</li>
+                <li>Samples at 200 Hz, transmits at 50 Hz</li>
+                <li>Wireless: OSC over WiFi → MIDI receiver</li>
+                <li>Pitch / yaw / roll on CC 80–82, tap on C3</li>
+              </ul>
+              <p class="small">
+                <a href="https://github.com/IPEM/EMI-kit">github.com/IPEM/EMI-kit</a>
+              </p>
+            </div>
+            <div style="text-align: center;">
+              <img
+                src="media/images/m5stickc-plus2.webp"
+                alt="M5StickC Plus2 — ESP32-based wearable used by EMI-kit"
+                style="max-height: 55vh; border-radius: 8px;"
+              />
+              <p class="small" style="margin-top: 0.4em;">M5StickC Plus2</p>
+            </div>
+          </div>
+        </section>
+
+        <section
+          data-background-iframe="media/iframes/emi-kit-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+        </section>
+
+
+        <section>
+          <h3>Debugging the pipeline — <code>mot</code></h3>
+          <ul>
+            <li><code>midi_echo</code> — print incoming MIDI</li>
+            <li><code>osc_echo</code> — print incoming OSC</li>
+            <li><code>midi_to_osc</code> / <code>osc_to_midi</code> — bridge</li>
+            <li><code>midi_processor</code> — Lua transforms on the wire</li>
+            <li><code>midi_roundtrip_latency</code> — measure jitter</li>
+          </ul>
+          <p class="small">
+            <a href="https://github.com/JorenSix/mot">github.com/JorenSix/mot</a>
+          </p>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- 5. TAKEAWAYS                                                  -->
+        <!-- ============================================================ -->
+        <section>
+          <h2>5 · Takeaways</h2>
+        </section>
+
+        <section>
+          <h3>MIDI is more versatile than expected</h3>
+          <ul>
+            <li>It works in the browser, today</li>
+            <li>Fast paths, optimized over decades</li>
+            <li>Well supported across languages and tools</li>
+            <li>A great transport for any low-rate sensor stream</li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>Browser apps are easy to (vibe)code, deploy</h3>
+          <ul>
+            <li>One HTML file, one <code>caddy</code> command</li>
+            <li>Vibe-code the visuals — CSS transforms, Canvas, Web Audio</li>
+            <li>Chrome DevTools MCP can drive the page for you</li>
+            <li>No installer, no app store, no platform per OS</li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>Be creative</h3>
+          <p>The sensor is already in the device.</p>
+          <p>The browser already speaks MIDI.</p>
+          <p>Make something weird.</p>
+        </section>
+
+         <!-- ============================================================ -->
+        <!-- THANKS                                                        -->
+        <!-- ============================================================ -->
+        <section>
+          <h1>Thanks</h1>
+          <p>Questions?</p>
+          <p class="small">
+            <a href="https://github.com/JorenSix">github.com/JorenSix</a> ·
+            built on
+            <a href="https://github.com/olvvier/apple-silicon-accelerometer"
+              >macimu</a
+            >
+
+            
+          </p>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- APPENDIX · HID CONTROL                                        -->
+        <!-- ============================================================ -->
+        <section>
+          <h2>Appendix · HID control</h2>
+          <p>Two ways to turn IMU motion into a mouse.</p>
+          <ul>
+            <li><strong>A · Direct API</strong> — Python calls Quartz CGEvent</li>
+            <li><strong>B · Teensy loop</strong> — serial out, real USB HID back in</li>
+          </ul>
+          <p class="small">B trades a microcontroller for compatibility with games and locked-down apps that ignore synthetic events.</p>
+        </section>
+
+        <section>
+          <h3>Two pipelines, same sensor</h3>
+          <img
+            src="media/images/macsense-hid.svg"
+            alt="Two HID pipelines: direct Quartz CGEvent vs Teensy USB HID loop"
+            style="max-height: 72vh; background: transparent;"
+          />
+        </section>
+
+       
+      </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/notes/notes.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/highlight/highlight.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/markdown/markdown.js"></script>
+    <script>
+      Reveal.initialize({
+        hash: true,
+        slideNumber: true,
+        controls: true,
+        progress: true,
+        transition: 'fade',
+        plugins: [RevealHighlight, RevealNotes, RevealMarkdown],
+      });
+    </script>
+  </body>
+</html>

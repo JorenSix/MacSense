@@ -34,3 +34,27 @@ mouse:
 
 bend:
     cd apple-silicon-sensor-to-midi && sudo uv run main.py bend
+
+# Serve the repo with Caddy (background) and open the presentation
+present:
+    nohup caddy run --config Caddyfile --adapter caddyfile > /dev/null 2>&1 & echo $! > .caddy.pid
+    @sleep 1 && open http://localhost:6767/presentation/
+    @echo "Caddy started on http://localhost:6767 (PID $(cat .caddy.pid))"
+
+# Stop the background Caddy server
+unpresent:
+    @if [ -f .caddy.pid ]; then kill $(cat .caddy.pid) 2>/dev/null && rm .caddy.pid && echo "Caddy stopped"; else echo "No Caddy server running"; fi
+
+# Prime sudo, then start Caddy + open the presentation, then run the MIDI bridge
+demo:
+    sudo -v
+    just present
+    just midi
+
+# Prime sudo, then start Caddy + open the 3D laptop demo, then run the MIDI bridge
+laptop:
+    sudo -v
+    nohup caddy run --config Caddyfile --adapter caddyfile > /dev/null 2>&1 & echo $! > .caddy.pid
+    @sleep 1 && open http://localhost:6767/demos/laptop-3d-demo/
+    @echo "Caddy started on http://localhost:6767 (PID $(cat .caddy.pid))"
+    just midi

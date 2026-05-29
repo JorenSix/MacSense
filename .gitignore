@@ -19,3 +19,4 @@ build/
 
 # Project
 .serve.pid
+.caddy.pid

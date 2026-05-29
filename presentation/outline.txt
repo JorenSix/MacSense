@@ -1,0 +1,34 @@
+The presentation is How closed is your MacBook? Getting sensor data in your browser
+
+It shows a few demos using the lid sensor and accelerometer sensors in mac laptops but the actual topic is how to quickly get sensor data in your browser.
+
+The presentation should be about 20 min + 10 min for questions
+
+structure
+
+
+
+
+1 demo on lid sensor with 
+2 demo on 
+
+
+
+3 schema with how demos work
+* why midi
+* platform independent
+* web api compatible
+*
+
+4 demo on getting a movement sensor into your browser: visualisation
+* IPEM EMIKit #fetch https://github.com/IPEM/EMI-kit
+* midi and OSC tools on https://github.com/JorenSix/mot #fetch https://github.com/JorenSix/mot tools for debuging midi 
+
+
+5 takaways
+
+* Midi is more versatile than expected, can be used in a browser
+* has fast paths, optimized over decades, well supported
+* Browser applications are easy to deploy and vibe-code
+	* Chrome devtools mcp to do visual demos
+* Be creative and create your interactive demos
