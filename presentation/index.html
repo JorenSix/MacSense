@@ -113,7 +113,6 @@
             <li>Demo: a movement sensor into the browser (EMI-kit)</li>
             <li>Takeaways</li>
           </ol>
-          <p class="small">~20 min + 10 min questions</p>
         </section>
 
 
@@ -155,35 +154,7 @@
           </div>
         </section>
 
-        <section
-          data-background-iframe="../demos/paralax-demo/index.html"
-          data-background-interactive
-          class="has-dark-background"
-        >
-          <div class="demo-caption">
-            Pitch and yaw → parallax scene
-          </div>
-        </section>
-
-        <section
-          data-background-iframe="../demos/beer-demo/index.html"
-          data-background-interactive
-          class="has-dark-background"
-        >
-          <div class="demo-caption">
-            Tilt-reactive beer — the iBeer tribute
-          </div>
-        </section>
-
-        <section
-          data-background-iframe="../demos/sound-demo/demo.html"
-          data-background-interactive
-          class="has-dark-background"
-        >
-          <div class="demo-caption">
-            Acceleration spike → Wilhelm scream
-          </div>
-        </section>
+      
 
         <!-- ============================================================ -->
         <!-- 3. HOW DEMOS WORK                                             -->
@@ -194,6 +165,62 @@
             src="media/images/macsense-pipeline.svg"
             alt="MacSense pipeline: MacBook IMU → IOKit HID → macimu → virtual MIDI port → browser"
           />
+        </section>
+
+        <section class="fit-img">
+          <h3>Wait — what is MIDI?</h3>
+          <p class="small">
+            A compact <strong>serial binary protocol</strong> designed in the
+            early 1980s to exchange music-keyboard data efficiently. Most
+            messages are just <strong>3 bytes</strong>. Origanally desiged for serial transport.
+          </p>
+          <svg
+            viewBox="0 0 720 220"
+            xmlns="http://www.w3.org/2000/svg"
+            style="width: 90%; max-width: 760px; height: auto; font-family: monospace"
+            role="img"
+            aria-label="MIDI Note On message: status byte, note number, velocity"
+          >
+            <style>
+              .byte { fill: #2a2a2a; stroke: #888; stroke-width: 1.5; }
+              .b-status { fill: #3b5b8c; }
+              .b-data1 { fill: #3b7a5b; }
+              .b-data2 { fill: #8c6a3b; }
+              .bits { fill: #fff; font-size: 22px; font-weight: bold; letter-spacing: 2px; }
+              .lbl { fill: #ddd; font-size: 15px; }
+              .sub { fill: #aaa; font-size: 12px; }
+              .hex { fill: #fff; font-size: 14px; }
+            </style>
+
+            <!-- Byte 1: status -->
+            <rect class="byte b-status" x="20" y="40" width="200" height="60" rx="6" />
+            <text class="bits" x="120" y="78" text-anchor="middle">1001 0000</text>
+            <text class="lbl" x="120" y="120" text-anchor="middle">Status: Note On</text>
+            <text class="sub" x="120" y="138" text-anchor="middle">type 1001 · channel 0</text>
+            <text class="hex" x="120" y="28" text-anchor="middle">0x90</text>
+
+            <!-- Byte 2: note -->
+            <rect class="byte b-data1" x="260" y="40" width="200" height="60" rx="6" />
+            <text class="bits" x="360" y="78" text-anchor="middle">0011 1100</text>
+            <text class="lbl" x="360" y="120" text-anchor="middle">Note number</text>
+            <text class="sub" x="360" y="138" text-anchor="middle">60 = middle C</text>
+            <text class="hex" x="360" y="28" text-anchor="middle">0x3C</text>
+
+            <!-- Byte 3: velocity -->
+            <rect class="byte b-data2" x="500" y="40" width="200" height="60" rx="6" />
+            <text class="bits" x="600" y="78" text-anchor="middle">0110 0100</text>
+            <text class="lbl" x="600" y="120" text-anchor="middle">Velocity</text>
+            <text class="sub" x="600" y="138" text-anchor="middle">100 = how hard</text>
+            <text class="hex" x="600" y="28" text-anchor="middle">0x64</text>
+
+            <!-- byte index labels -->
+            <text class="sub" x="120" y="175" text-anchor="middle">byte 0 · MSB = 1</text>
+            <text class="sub" x="360" y="175" text-anchor="middle">byte 1 · MSB = 0</text>
+            <text class="sub" x="600" y="175" text-anchor="middle">byte 2 · MSB = 0</text>
+          </svg>
+          <p class="small">
+           First bit tells status bytes (1…) from data bytes (0…)
+          </p>
         </section>
 
         <section>
@@ -256,6 +283,47 @@ for (const input of midi.inputs.values()) {
           <p class="small">That's it. No framework, no build step.</p>
         </section>
 
+          <section
+          data-background-iframe="../demos/paralax-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Pitch and yaw → parallax scene
+          </div>
+        </section>
+
+        <section class="fit-img">
+          <h3>The original: iBeer (2008)</h3>
+          <img
+            src="media/images/ibeer-app.gif"
+            alt="The iBeer iPhone app — tilting the phone drains the beer"
+            style="max-height: 60vh; border-radius: 12px;"
+          />
+          <p class="small">
+            HOTTRIX's iBeer used the accelerometer to `drink` a beer as you tilt
+            the phone. 
+          </p>
+        </section>
+
+        <section
+          data-background-iframe="../demos/beer-demo/index.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+
+        </section>
+
+        <section
+          data-background-iframe="../demos/sound-demo/demo.html"
+          data-background-interactive
+          class="has-dark-background"
+        >
+          <div class="demo-caption">
+            Acceleration spike → Wilhelm scream
+          </div>
+        </section>
+
         <!-- ============================================================ -->
         <!-- 4. MOVEMENT SENSOR INTO THE BROWSER                           -->
         <!-- ============================================================ -->
@@ -290,6 +358,14 @@ for (const input of midi.inputs.values()) {
           </div>
         </section>
 
+         <section
+          data-background-video="media/video/emikit-demo.mp4"
+          data-background-video-loop
+          data-background-size="contain"
+          class="has-dark-background"
+        >
+        </section>
+
         <section
           data-background-iframe="media/iframes/emi-kit-demo/index.html"
           data-background-interactive
@@ -297,20 +373,7 @@ for (const input of midi.inputs.values()) {
         >
         </section>
 
-
-        <section>
-          <h3>Debugging the pipeline — <code>mot</code></h3>
-          <ul>
-            <li><code>midi_echo</code> — print incoming MIDI</li>
-            <li><code>osc_echo</code> — print incoming OSC</li>
-            <li><code>midi_to_osc</code> / <code>osc_to_midi</code> — bridge</li>
-            <li><code>midi_processor</code> — Lua transforms on the wire</li>
-            <li><code>midi_roundtrip_latency</code> — measure jitter</li>
-          </ul>
-          <p class="small">
-            <a href="https://github.com/JorenSix/mot">github.com/JorenSix/mot</a>
-          </p>
-        </section>
+       
 
         <!-- ============================================================ -->
         <!-- 5. TAKEAWAYS                                                  -->
@@ -325,7 +388,7 @@ for (const input of midi.inputs.values()) {
             <li>It works in the browser, today</li>
             <li>Fast paths, optimized over decades</li>
             <li>Well supported across languages and tools</li>
-            <li>A great transport for any low-rate sensor stream</li>
+            <li>A great transport for simple sensor streams</li>
           </ul>
         </section>
 
@@ -360,6 +423,20 @@ for (const input of midi.inputs.values()) {
             >
 
             
+          </p>
+        </section>
+
+         <section>
+          <h3>Debugging the pipeline — <code>mot</code></h3>
+          <ul>
+            <li><code>midi_echo</code> — print incoming MIDI</li>
+            <li><code>osc_echo</code> — print incoming OSC</li>
+            <li><code>midi_to_osc</code> / <code>osc_to_midi</code> — bridge</li>
+            <li><code>midi_processor</code> — Lua transforms on the wire</li>
+            <li><code>midi_roundtrip_latency</code> — measure jitter</li>
+          </ul>
+          <p class="small">
+            <a href="https://github.com/JorenSix/mot">github.com/JorenSix/mot</a>
           </p>
         </section>
 

@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MIDI Water Simulation</title>
+  <title>Beer Slosh</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
-      background: #0a0a0a;
+      background: #0a0806;
       overflow: hidden;
       font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
-      color: #00ffaa;
+      color: #ffc46b;
     }
 
     canvas {
@@ -26,7 +26,7 @@
       left: 28px;
       font-size: 14px;
       line-height: 1.8;
-      text-shadow: 0 0 8px #00ffaa88, 0 0 20px #00ffaa44;
+      text-shadow: 0 0 8px #ffb04088, 0 0 20px #ffb04044;
       pointer-events: none;
       z-index: 10;
     }
@@ -57,8 +57,8 @@
 
     #overlay span {
       font-size: 24px;
-      color: #00ffaa;
-      text-shadow: 0 0 12px #00ffaa88, 0 0 30px #00ffaa44;
+      color: #ffc46b;
+      text-shadow: 0 0 12px #ffb04088, 0 0 30px #ffb04044;
       letter-spacing: 0.05em;
     }
 
@@ -75,20 +75,31 @@
       right: 28px;
       z-index: 10;
       background: transparent;
-      border: 1px solid #00ffaa66;
-      color: #00ffaa;
+      border: 1px solid #ffc46b66;
+      color: #ffc46b;
       font-family: inherit;
       font-size: 14px;
       padding: 8px 20px;
       cursor: pointer;
-      text-shadow: 0 0 8px #00ffaa88;
+      text-shadow: 0 0 8px #ffb04088;
       letter-spacing: 0.05em;
       transition: border-color 0.2s, background 0.2s;
     }
 
     #stopBtn:hover {
-      border-color: #00ffaa;
-      background: #00ffaa15;
+      border-color: #ffc46b;
+      background: #ffc46b15;
+    }
+
+    #hint {
+      position: fixed;
+      bottom: 22px;
+      left: 28px;
+      font-size: 11px;
+      opacity: 0.35;
+      letter-spacing: 0.08em;
+      pointer-events: none;
+      z-index: 10;
     }
   </style>
 </head>
@@ -100,551 +111,989 @@
     <br>
     <div><span class="label">Roll</span><br><span class="value" id="rollDisplay">0.0°</span></div>
     <br>
-    <div><span class="label">Lid</span><br><span class="value" id="lidDisplay">0.0°</span></div>
+    <div><span class="label">Lid</span><br><span class="value" id="lidDisplay">--</span></div>
     <br>
     <div><span class="label">Particles</span><br><span class="value" id="particleDisplay">0</span></div>
     <br>
+    <div><span class="label">FPS</span><br><span id="fpsDisplay">--</span></div>
+    <br>
     <div><span class="label">MIDI</span><br><span id="midiStatus">waiting...</span></div>
   </div>
+
+  <div id="hint">drag to tilt · R to refill</div>
 
   <button id="stopBtn">stop</button>
 
   <div id="overlay">
     <span>click to start</span>
-    <span class="sub">WebGPU fluid simulation</span>
+    <span class="sub">FLIP fluid simulation · WebGPU</span>
   </div>
 
   <script>
     // =====================================================================
-    // Constants & State
+    // Simulation: FLIP (PIC/FLIP blend) on a staggered MAC grid with an
+    // incompressible pressure projection (red-black SOR, warm-started),
+    // solved in the glass's own (rotating) frame. Tilt enters as rotated
+    // gravity plus Euler and centrifugal fictitious forces, so fast tilts
+    // make the liquid lag and slosh like a real pint.
+    // Units: 1 grid cell = 1 length unit, "su" = simulation time unit.
     // =====================================================================
-    const GRID_SIZE = 32;
-    const GRID_CELLS = GRID_SIZE * GRID_SIZE * GRID_SIZE;
-    const NUM_PARTICLES = 40000;
-    const DT = 0.05;
-    const SUBSTEPS = 6;
-    const FIXED_POINT_MUL = 1e7;
+    const NX = 48, NY = 72, NZ = 48;
+    const NC = NX * NY * NZ;
+    const NN = (NX + 1) * (NY + 1) * (NZ + 1);
+
+    const DT = 0.25;              // su per substep
+    const SU_PER_SECOND = 30;     // sim speed: ~0.8 Hz sloshing mode
+    const MAX_SUBSTEPS = 4;
+    const PRESSURE_ITERS = 30;
+    const GRAVITY = 0.3;          // cells / su^2
+    const FLIP_RATIO = 0.92;
+    const SPACING = 0.62;         // initial particle spacing (~4.2 per cell)
+    const REST_DENSITY = 1 / (SPACING ** 3);
+    const NUM_BUBBLES = 1800;
+    const WARMUP_STEPS = 120;
+
+    // Glass (in grid coordinates): tapered pint
+    const CX = NX / 2, CZ = NZ / 2;
+    const YBOT = 4.0;             // inner floor
+    const YRIM = 70.5;
+    const RB = 16.0;              // inner radius at floor
+    const RT = 21.0;              // inner radius at rim
+    const SLOPE = (RT - RB) / (YRIM - YBOT);
+    const WALL = 0.9;
+    const BASE_T = 3.0;
+    const YBASE = YBOT - BASE_T;  // underside of the glass = laptop deck
+    const WALL_MARGIN = 0.6;      // particle clamp inside the analytic wall
+    const FLOOR_MARGIN = 0.3;
+    const SOLID_INSET = 1.1;      // voxel wall: cells with center beyond R - inset
+    const YMAX = NY - 2.5;
+    const BEER_TOP = 29.0;
+    const FOAM_TOP = 35.0;
+    const PHYS_PIVOT = [CX, YBASE - 8.0, CZ];
+    const RENDER_PIVOT = [CX, YBASE, CZ];
+
+    // Rendering
+    const PARTICLE_RADIUS = 0.9;
+    const THICK_SCALE = (SPACING ** 3) / (4 / 3 * Math.PI * PARTICLE_RADIUS ** 3);
+    const FOV_Y = 36 * Math.PI / 180;
+    const CAM_DIST = 172;
+    const CAM_TARGET = [0, 31, 0];
+
+    // Orientation sign conventions (flip if the tilt feels mirrored)
+    const PITCH_SIGN = -1;
+    const ROLL_SIGN = 1;
+
+    const f = (x) => Number(x).toFixed(6);
 
     let device, context, canvasFormat;
-    let particleBuffer, cellBuffer, posvelBuffer;
-    let gravityBuffer, boxSizeBuffer, renderUniformBuffer;
-    let computePipelines;
-    let renderPipeline, renderBindGroup;
+    let particleBuffer, accBuffer, velBuffer, cellsBuffer, scalarsBuffer, bubbleBuffer;
+    let simUniformBuffer, renderUniformBuffer, parityBuffers, filterDirBuffers;
+    let simPipelines, simBindGroups;
+    let depthPipeline, thickPipeline, bubblePipeline, filterPipeline, compositePipeline;
+    let particleRenderBG, bubbleRenderBG;
+    let filterBGL, compositeBGL;
+    let targets = null;
+    let numParticles = 0;
     let animFrameId = null;
     let started = false;
 
-    let pitchDeg = 0, rollDeg = 0, yawDeg = 0, lidDeg = 0;
+    // Orientation state (degrees)
+    let targetPitch = 0, targetRoll = 0, lidDeg = null, accelMag = 1;
+    let midiOrientation = false;
+    let pitchDeg = 0, rollDeg = 0, accelSmoothed = 1;
+    let prevR = null, omega = [0, 0, 0], alpha = [0, 0, 0];
     let mouseDown = false;
+    let simTimeAcc = 0, simTime = 0, frameCount = 0;
+    let lastFrameMs = 0, fpsAcc = 0, fpsFrames = 0;
 
     // =====================================================================
-    // Mat4 Utilities
+    // Small math helpers (row-major 3x3, column-major 4x4 for WGSL)
     // =====================================================================
-    function mat4Perspective(fovY, aspect, near, far) {
-      const f = 1.0 / Math.tan(fovY / 2);
-      const nf = 1 / (near - far);
-      return new Float32Array([
-        f / aspect, 0, 0, 0,
-        0, f, 0, 0,
-        0, 0, (far + near) * nf, -1,
-        0, 0, 2 * far * near * nf, 0,
-      ]);
-    }
-
-    function mat4LookAt(eye, center, up) {
-      const zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
-      let len = 1 / Math.hypot(zx, zy, zz);
-      const fz = [zx * len, zy * len, zz * len];
-      const sx = up[1] * fz[2] - up[2] * fz[1];
-      const sy = up[2] * fz[0] - up[0] * fz[2];
-      const sz = up[0] * fz[1] - up[1] * fz[0];
-      len = Math.hypot(sx, sy, sz);
-      const s = len > 0 ? [sx / len, sy / len, sz / len] : [0, 0, 0];
-      const ux = fz[1] * s[2] - fz[2] * s[1];
-      const uy = fz[2] * s[0] - fz[0] * s[2];
-      const uz = fz[0] * s[1] - fz[1] * s[0];
-      return new Float32Array([
-        s[0], ux, fz[0], 0,
-        s[1], uy, fz[1], 0,
-        s[2], uz, fz[2], 0,
-        -(s[0]*eye[0] + s[1]*eye[1] + s[2]*eye[2]),
-        -(ux*eye[0] + uy*eye[1] + uz*eye[2]),
-        -(fz[0]*eye[0] + fz[1]*eye[1] + fz[2]*eye[2]),
-        1,
-      ]);
-    }
-
-    function mat4Multiply(a, b) {
-      const o = new Float32Array(16);
-      for (let i = 0; i < 4; i++)
-        for (let j = 0; j < 4; j++) {
-          let s = 0;
-          for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k];
-          o[i * 4 + j] = s;
-        }
+    function mul3(a, b) {
+      const o = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (let i = 0; i < 3; i++)
+        for (let j = 0; j < 3; j++)
+          o[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
       return o;
     }
 
+    function transpose3(a) {
+      return [[a[0][0], a[1][0], a[2][0]], [a[0][1], a[1][1], a[2][1]], [a[0][2], a[1][2], a[2][2]]];
+    }
+
+    function glassRotation(pitch, roll) {
+      const p = PITCH_SIGN * pitch * Math.PI / 180;
+      const r = ROLL_SIGN * roll * Math.PI / 180;
+      const cp = Math.cos(p), sp = Math.sin(p), cr = Math.cos(r), sr = Math.sin(r);
+      // Pitch tilts the glass left/right, roll tilts it front/back
+      const rx = [[1, 0, 0], [0, cr, -sr], [0, sr, cr]];
+      const rz = [[cp, -sp, 0], [sp, cp, 0], [0, 0, 1]];
+      return mul3(rz, rx);
+    }
+
+    function mat4Perspective(fovY, aspect, near, far) {
+      const fy = 1 / Math.tan(fovY / 2);
+      const nf = 1 / (near - far);
+      return new Float32Array([
+        fy / aspect, 0, 0, 0,
+        0, fy, 0, 0,
+        0, 0, far * nf, -1,
+        0, 0, near * far * nf, 0,
+      ]);
+    }
+
+    function cameraBasis(eye, center, up) {
+      let fz = [eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]];
+      let len = Math.hypot(...fz);
+      fz = fz.map(v => v / len);
+      let s = [up[1] * fz[2] - up[2] * fz[1], up[2] * fz[0] - up[0] * fz[2], up[0] * fz[1] - up[1] * fz[0]];
+      len = Math.hypot(...s);
+      s = s.map(v => v / len);
+      const u = [fz[1] * s[2] - fz[2] * s[1], fz[2] * s[0] - fz[0] * s[2], fz[0] * s[1] - fz[1] * s[0]];
+      return { s, u, fz };
+    }
+
+    function viewMatrices(eye, center) {
+      const { s, u, fz } = cameraBasis(eye, center, [0, 1, 0]);
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const view = new Float32Array([
+        s[0], u[0], fz[0], 0,
+        s[1], u[1], fz[1], 0,
+        s[2], u[2], fz[2], 0,
+        -dot(s, eye), -dot(u, eye), -dot(fz, eye), 1,
+      ]);
+      const invView = new Float32Array([
+        s[0], s[1], s[2], 0,
+        u[0], u[1], u[2], 0,
+        fz[0], fz[1], fz[2], 0,
+        eye[0], eye[1], eye[2], 1,
+      ]);
+      return { view, invView };
+    }
+
+    function modelMatrices(R, pivot) {
+      const t = [0, 1, 2].map(i => -(R[i][0] * pivot[0] + R[i][1] * pivot[1] + R[i][2] * pivot[2]));
+      const model = new Float32Array([
+        R[0][0], R[1][0], R[2][0], 0,
+        R[0][1], R[1][1], R[2][1], 0,
+        R[0][2], R[1][2], R[2][2], 0,
+        t[0], t[1], t[2], 1,
+      ]);
+      const invModel = new Float32Array([
+        R[0][0], R[0][1], R[0][2], 0,
+        R[1][0], R[1][1], R[1][2], 0,
+        R[2][0], R[2][1], R[2][2], 0,
+        pivot[0], pivot[1], pivot[2], 1,
+      ]);
+      return { model, invModel };
+    }
+
+    function innerRadius(y) {
+      return RB + SLOPE * (y - YBOT);
+    }
+
     // =====================================================================
-    // WGSL Shaders — all Cell fields are atomic<i32>
+    // WGSL: simulation
     // =====================================================================
+    const simWGSL = /* wgsl */`
+      const NX: i32 = ${NX};
+      const NY: i32 = ${NY};
+      const NZ: i32 = ${NZ};
+      const NNX: i32 = ${NX + 1};
+      const NNY: i32 = ${NY + 1};
+      const NC: u32 = ${NC}u;
+      const NN: u32 = ${NN}u;
+      const FP: f32 = 1000000.0;
 
-    const cellStructAtomic = `
-      struct Cell {
-        vx: atomic<i32>,
-        vy: atomic<i32>,
-        vz: atomic<i32>,
-        mass: atomic<i32>,
+      const CX: f32 = ${f(CX)};
+      const CZ: f32 = ${f(CZ)};
+      const YBOT: f32 = ${f(YBOT)};
+      const RB: f32 = ${f(RB)};
+      const SLOPE: f32 = ${f(SLOPE)};
+      const YMAX: f32 = ${f(YMAX)};
+      const WALL_MARGIN: f32 = ${f(WALL_MARGIN)};
+      const FLOOR_MARGIN: f32 = ${f(FLOOR_MARGIN)};
+
+      const SOR: f32 = 1.7;
+      const K_DRIFT: f32 = 1.0;
+      const VMAX: f32 = ${f(1.2 / DT)};
+
+      const FOAM_GEN_ACC: f32 = 0.05;
+      const FOAM_ACC_T: f32 = 0.6;
+      const FOAM_GEN_SPEED: f32 = 0.03;
+      const FOAM_SPEED_T: f32 = 2.2;
+      const FOAM_DECAY: f32 = 0.0004;
+      const FOAM_LIFT: f32 = 0.2;
+
+      struct Sim {
+        gravity: vec3f, dt: f32,
+        omega: vec3f, flip: f32,
+        alpha: vec3f, frameDt: f32,
+        pivot: vec3f, time: f32,
+        up: vec3f, rho0: f32,
+        numParticles: u32, numBubbles: u32, frame: u32, foamGain: f32,
       };
-    `;
+      struct Particle { pos: vec4f, vel: vec4f };  // pos.w = foam
+      struct Parity { value: u32, a: u32, b: u32, c: u32 };
 
-    const clearGridWGSL = `
-      ${cellStructAtomic}
-      @group(0) @binding(0) var<storage, read_write> cells: array<Cell>;
+      @group(0) @binding(0) var<uniform> sim: Sim;
+      @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+      // acc layout: [uSum vSum wSum uW vW wW](NN each) | density(NC) | count(NC)
+      @group(0) @binding(2) var<storage, read_write> acc: array<atomic<i32>>;
+      // vel layout: [u v w](NN each) | [uPrev vPrev wPrev](NN each)
+      @group(0) @binding(3) var<storage, read_write> vel: array<f32>;
+      // cells layout: type(NC: 0 air, 1 fluid, 2 solid) | solid mask(NC)
+      @group(0) @binding(4) var<storage, read_write> cells: array<u32>;
+      // scalars layout: pressure(NC) | density(NC)
+      @group(0) @binding(5) var<storage, read_write> scalars: array<f32>;
+      @group(0) @binding(6) var<storage, read_write> bubbles: array<vec4f>;
+      @group(0) @binding(7) var<uniform> parity: Parity;
 
-      @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let idx = id.x;
-        if (idx >= ${GRID_CELLS}u) { return; }
-        atomicStore(&cells[idx].vx, 0);
-        atomicStore(&cells[idx].vy, 0);
-        atomicStore(&cells[idx].vz, 0);
-        atomicStore(&cells[idx].mass, 0);
+      fn axis(c: i32) -> vec3i {
+        return vec3i(select(0, 1, c == 0), select(0, 1, c == 1), select(0, 1, c == 2));
       }
-    `;
+      fn faceOffset(c: i32) -> vec3f {
+        return vec3f(select(0.5, 0.0, c == 0), select(0.5, 0.0, c == 1), select(0.5, 0.0, c == 2));
+      }
+      fn cidx(p: vec3i) -> u32 { return u32(p.x + NX * (p.y + NY * p.z)); }
+      fn nidx(p: vec3i) -> u32 { return u32(p.x + NNX * (p.y + NNY * p.z)); }
+      fn inCells(p: vec3i) -> bool {
+        return all(p >= vec3i(0)) && all(p < vec3i(NX, NY, NZ));
+      }
+      fn inNodes(p: vec3i) -> bool {
+        return all(p >= vec3i(0)) && all(p <= vec3i(NX, NY, NZ));
+      }
+      fn cellType(p: vec3i) -> u32 {
+        if (!inCells(p)) { return 2u; }
+        return cells[cidx(p)];
+      }
+      fn cellCoord(i: u32) -> vec3i {
+        let ii = i32(i);
+        return vec3i(ii % NX, (ii / NX) % NY, ii / (NX * NY));
+      }
+      fn nodeCoord(i: u32) -> vec3i {
+        let ii = i32(i);
+        return vec3i(ii % NNX, (ii / NNX) % NNY, ii / (NNX * NNY));
+      }
+      fn tri(fr: vec3f, d: vec3i) -> f32 {
+        let w = select(vec3f(1.0) - fr, fr, d == vec3i(1));
+        return w.x * w.y * w.z;
+      }
+      fn innerR(y: f32) -> f32 { return RB + SLOPE * (y - YBOT); }
 
-    const particleStruct = `
-      struct Particle {
-        pos: vec3f,
-        pad0: f32,
-        vel: vec3f,
-        pad1: f32,
-        C0: vec3f,
-        pad2: f32,
-        C1: vec3f,
-        pad3: f32,
-        C2: vec3f,
-        pad4: f32,
-      };
-    `;
-
-    const p2g1WGSL = `
-      ${particleStruct}
-      ${cellStructAtomic}
-
-      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
-      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
-
-      const FP: f32 = ${FIXED_POINT_MUL}.0;
-      const GS: u32 = ${GRID_SIZE}u;
-
-      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
-        return x + y * GS + z * GS * GS;
+      // Apparent acceleration in the rotating glass frame
+      fn accelAt(x: vec3f) -> vec3f {
+        let r = x - sim.pivot;
+        return sim.gravity - cross(sim.alpha, r) - cross(sim.omega, cross(sim.omega, r));
       }
 
-      @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let pIdx = id.x;
-        if (pIdx >= ${NUM_PARTICLES}u) { return; }
-        let p = particles[pIdx];
-        let cellX = i32(floor(p.pos.x));
-        let cellY = i32(floor(p.pos.y));
-        let cellZ = i32(floor(p.pos.z));
-        let dx = p.pos.x - (f32(cellX) + 0.5);
-        let dy = p.pos.y - (f32(cellY) + 0.5);
-        let dz = p.pos.z - (f32(cellZ) + 0.5);
-
-        // Quadratic B-spline weights per axis
-        var wx: array<f32, 3>;
-        wx[0] = 0.5 * (0.5 - dx) * (0.5 - dx);
-        wx[1] = 0.75 - dx * dx;
-        wx[2] = 0.5 * (0.5 + dx) * (0.5 + dx);
-        var wy: array<f32, 3>;
-        wy[0] = 0.5 * (0.5 - dy) * (0.5 - dy);
-        wy[1] = 0.75 - dy * dy;
-        wy[2] = 0.5 * (0.5 + dy) * (0.5 + dy);
-        var wz: array<f32, 3>;
-        wz[0] = 0.5 * (0.5 - dz) * (0.5 - dz);
-        wz[1] = 0.75 - dz * dz;
-        wz[2] = 0.5 * (0.5 + dz) * (0.5 + dz);
-
-        let C = mat3x3f(p.C0, p.C1, p.C2);
-
-        for (var i = 0u; i < 3u; i++) {
-          for (var j = 0u; j < 3u; j++) {
-            for (var k = 0u; k < 3u; k++) {
-              let cx = cellX + i32(i) - 1;
-              let cy = cellY + i32(j) - 1;
-              let cz = cellZ + i32(k) - 1;
-              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
-
-              let weight = wx[i] * wy[j] * wz[k];
-              let cdx = f32(cx) + 0.5 - p.pos.x;
-              let cdy = f32(cy) + 0.5 - p.pos.y;
-              let cdz = f32(cz) + 0.5 - p.pos.z;
-              let Q = C * vec3f(cdx, cdy, cdz);
-              let massContrib = weight;
-
-              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
-              atomicAdd(&cells[cIdx].mass, i32(massContrib * FP));
-              atomicAdd(&cells[cIdx].vx, i32(massContrib * (p.vel.x + Q.x) * FP));
-              atomicAdd(&cells[cIdx].vy, i32(massContrib * (p.vel.y + Q.y) * FP));
-              atomicAdd(&cells[cIdx].vz, i32(massContrib * (p.vel.z + Q.z) * FP));
-            }
-          }
+      // Returns (sum w*u_new, sum w*(u_new - u_prev), sum w) over valid faces
+      fn sampleFace(c: i32, pos: vec3f) -> vec3f {
+        let g = pos - faceOffset(c);
+        let fl = floor(g);
+        let b = vec3i(fl);
+        let fr = g - fl;
+        let e = axis(c);
+        var s = vec3f(0.0);
+        for (var k = 0; k < 8; k++) {
+          let d = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+          let n = b + d;
+          if (!inNodes(n)) { continue; }
+          if (cellType(n - e) != 1u && cellType(n) != 1u) { continue; }
+          let w = tri(fr, d);
+          let idx = nidx(n);
+          let vNew = vel[u32(c) * NN + idx];
+          let vOld = vel[u32(c + 3) * NN + idx];
+          s += vec3f(w * vNew, w * (vNew - vOld), w);
         }
-      }
-    `;
-
-    const p2g2WGSL = `
-      ${particleStruct}
-      ${cellStructAtomic}
-
-      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
-      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
-
-      const FP: f32 = ${FIXED_POINT_MUL}.0;
-      const GS: u32 = ${GRID_SIZE}u;
-      const DT: f32 = ${DT};
-      const STIFFNESS: f32 = 1.5;
-      const REST_DENSITY: f32 = 4.0;
-      const DYN_VISC: f32 = 0.5;
-
-      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
-        return x + y * GS + z * GS * GS;
+        return s;
       }
 
+      fn sampleDensity(pos: vec3f) -> f32 {
+        let g = pos - vec3f(0.5);
+        let fl = floor(g);
+        let b = vec3i(fl);
+        let fr = g - fl;
+        var s = 0.0;
+        for (var k = 0; k < 8; k++) {
+          let d = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+          let n = b + d;
+          if (!inCells(n)) { continue; }
+          s += tri(fr, d) * scalars[NC + cidx(n)];
+        }
+        return s;
+      }
+
+      fn pcg(v: u32) -> u32 {
+        let s = v * 747796405u + 2891336453u;
+        let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+        return (w >> 22u) ^ w;
+      }
+      fn rnd(seed: ptr<function, u32>) -> f32 {
+        *seed = pcg(*seed);
+        return f32(*seed) / 4294967295.0;
+      }
+
+      // -- 1. Particle to grid ------------------------------------------
       @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let pIdx = id.x;
-        if (pIdx >= ${NUM_PARTICLES}u) { return; }
-        let p = particles[pIdx];
-        let cellX = i32(floor(p.pos.x));
-        let cellY = i32(floor(p.pos.y));
-        let cellZ = i32(floor(p.pos.z));
-        let dx = p.pos.x - (f32(cellX) + 0.5);
-        let dy = p.pos.y - (f32(cellY) + 0.5);
-        let dz = p.pos.z - (f32(cellZ) + 0.5);
+      fn p2g(@builtin(global_invocation_id) id: vec3u) {
+        let pi = id.x;
+        if (pi >= sim.numParticles) { return; }
+        let p = particles[pi];
+        let pos = p.pos.xyz;
+        let v = p.vel.xyz;
 
-        var wx: array<f32, 3>;
-        wx[0] = 0.5 * (0.5 - dx) * (0.5 - dx);
-        wx[1] = 0.75 - dx * dx;
-        wx[2] = 0.5 * (0.5 + dx) * (0.5 + dx);
-        var wy: array<f32, 3>;
-        wy[0] = 0.5 * (0.5 - dy) * (0.5 - dy);
-        wy[1] = 0.75 - dy * dy;
-        wy[2] = 0.5 * (0.5 + dy) * (0.5 + dy);
-        var wz: array<f32, 3>;
-        wz[0] = 0.5 * (0.5 - dz) * (0.5 - dz);
-        wz[1] = 0.75 - dz * dz;
-        wz[2] = 0.5 * (0.5 + dz) * (0.5 + dz);
-
-        // Estimate density at particle
-        var density: f32 = 0.0;
-        for (var i = 0u; i < 3u; i++) {
-          for (var j = 0u; j < 3u; j++) {
-            for (var k = 0u; k < 3u; k++) {
-              let cx = cellX + i32(i) - 1;
-              let cy = cellY + i32(j) - 1;
-              let cz = cellZ + i32(k) - 1;
-              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
-
-              let weight = wx[i] * wy[j] * wz[k];
-              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
-              let cellMass = f32(atomicLoad(&cells[cIdx].mass)) / FP;
-              density += cellMass * weight;
-            }
+        for (var c = 0; c < 3; c++) {
+          let g = pos - faceOffset(c);
+          let fl = floor(g);
+          let b = vec3i(fl);
+          let fr = g - fl;
+          for (var k = 0; k < 8; k++) {
+            let d = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            let n = b + d;
+            if (!inNodes(n)) { continue; }
+            let w = tri(fr, d);
+            let idx = nidx(n);
+            atomicAdd(&acc[u32(c) * NN + idx], i32(round(w * v[c] * FP)));
+            atomicAdd(&acc[u32(c + 3) * NN + idx], i32(round(w * FP)));
           }
         }
 
-        // Pressure + viscosity stress
-        let pressure = max(STIFFNESS * (density - REST_DENSITY), -0.1);
-        let stress = mat3x3f(
-          vec3f(-pressure, 0.0, 0.0),
-          vec3f(0.0, -pressure, 0.0),
-          vec3f(0.0, 0.0, -pressure),
-        );
-
-        let C = mat3x3f(p.C0, p.C1, p.C2);
-        let viscosity = DYN_VISC * C;
-        let eq = stress + viscosity;
-
-        for (var i = 0u; i < 3u; i++) {
-          for (var j = 0u; j < 3u; j++) {
-            for (var k = 0u; k < 3u; k++) {
-              let cx = cellX + i32(i) - 1;
-              let cy = cellY + i32(j) - 1;
-              let cz = cellZ + i32(k) - 1;
-              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
-
-              let weight = wx[i] * wy[j] * wz[k];
-              let cdx = f32(cx) + 0.5 - p.pos.x;
-              let cdy = f32(cy) + 0.5 - p.pos.y;
-              let cdz = f32(cz) + 0.5 - p.pos.z;
-              let momentum = (eq * vec3f(cdx, cdy, cdz)) * (-4.0 * DT * weight);
-
-              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
-              atomicAdd(&cells[cIdx].vx, i32(momentum.x * FP));
-              atomicAdd(&cells[cIdx].vy, i32(momentum.y * FP));
-              atomicAdd(&cells[cIdx].vz, i32(momentum.z * FP));
-            }
-          }
-        }
-      }
-    `;
-
-    const updateGridWGSL = `
-      ${cellStructAtomic}
-
-      @group(0) @binding(0) var<storage, read_write> cells: array<Cell>;
-      @group(0) @binding(1) var<uniform> gravity: vec4f;
-
-      const GS: u32 = ${GRID_SIZE}u;
-      const DT: f32 = ${DT};
-      const FP: f32 = ${FIXED_POINT_MUL}.0;
-      const BOUNDARY: u32 = 2u;
-
-      @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let idx = id.x;
-        if (idx >= ${GRID_CELLS}u) { return; }
-
-        let mass = f32(atomicLoad(&cells[idx].mass)) / FP;
-        if (mass <= 0.0) { return; }
-
-        var vel = vec3f(
-          f32(atomicLoad(&cells[idx].vx)) / FP,
-          f32(atomicLoad(&cells[idx].vy)) / FP,
-          f32(atomicLoad(&cells[idx].vz)) / FP,
-        ) / mass;
-
-        // Apply gravity from uniform
-        vel += vec3f(gravity.x, gravity.y, gravity.z) * DT;
-
-        // Boundary conditions
-        let x = idx % GS;
-        let y = (idx / GS) % GS;
-        let z = idx / (GS * GS);
-
-        if (x < BOUNDARY || x >= GS - BOUNDARY) { vel.x = 0.0; }
-        if (y < BOUNDARY || y >= GS - BOUNDARY) { vel.y = 0.0; }
-        if (z < BOUNDARY || z >= GS - BOUNDARY) { vel.z = 0.0; }
-
-        atomicStore(&cells[idx].vx, i32(vel.x * mass * FP));
-        atomicStore(&cells[idx].vy, i32(vel.y * mass * FP));
-        atomicStore(&cells[idx].vz, i32(vel.z * mass * FP));
-      }
-    `;
-
-    const g2pWGSL = `
-      ${particleStruct}
-      ${cellStructAtomic}
-
-      @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
-      @group(0) @binding(1) var<storage, read_write> cells: array<Cell>;
-      @group(0) @binding(2) var<uniform> boxSize: vec4f;
-
-      const GS: u32 = ${GRID_SIZE}u;
-      const DT: f32 = ${DT};
-      const FP: f32 = ${FIXED_POINT_MUL}.0;
-      const WALL: f32 = 2.5;
-
-      fn cellIdx(x: u32, y: u32, z: u32) -> u32 {
-        return x + y * GS + z * GS * GS;
-      }
-
-      @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let pIdx = id.x;
-        if (pIdx >= ${NUM_PARTICLES}u) { return; }
-
-        var p = particles[pIdx];
-        let cellX = i32(floor(p.pos.x));
-        let cellY = i32(floor(p.pos.y));
-        let cellZ = i32(floor(p.pos.z));
-        let ddx = p.pos.x - (f32(cellX) + 0.5);
-        let ddy = p.pos.y - (f32(cellY) + 0.5);
-        let ddz = p.pos.z - (f32(cellZ) + 0.5);
-
-        var wx: array<f32, 3>;
-        wx[0] = 0.5 * (0.5 - ddx) * (0.5 - ddx);
-        wx[1] = 0.75 - ddx * ddx;
-        wx[2] = 0.5 * (0.5 + ddx) * (0.5 + ddx);
-        var wy: array<f32, 3>;
-        wy[0] = 0.5 * (0.5 - ddy) * (0.5 - ddy);
-        wy[1] = 0.75 - ddy * ddy;
-        wy[2] = 0.5 * (0.5 + ddy) * (0.5 + ddy);
-        var wz: array<f32, 3>;
-        wz[0] = 0.5 * (0.5 - ddz) * (0.5 - ddz);
-        wz[1] = 0.75 - ddz * ddz;
-        wz[2] = 0.5 * (0.5 + ddz) * (0.5 + ddz);
-
-        var newVel = vec3f(0.0);
-        var newC0 = vec3f(0.0);
-        var newC1 = vec3f(0.0);
-        var newC2 = vec3f(0.0);
-
-        for (var i = 0u; i < 3u; i++) {
-          for (var j = 0u; j < 3u; j++) {
-            for (var k = 0u; k < 3u; k++) {
-              let cx = cellX + i32(i) - 1;
-              let cy = cellY + i32(j) - 1;
-              let cz = cellZ + i32(k) - 1;
-              if (cx < 0 || cx >= i32(GS) || cy < 0 || cy >= i32(GS) || cz < 0 || cz >= i32(GS)) { continue; }
-
-              let weight = wx[i] * wy[j] * wz[k];
-              let cIdx = cellIdx(u32(cx), u32(cy), u32(cz));
-
-              let mass = f32(atomicLoad(&cells[cIdx].mass)) / FP;
-              if (mass <= 0.0) { continue; }
-
-              let cellVel = vec3f(
-                f32(atomicLoad(&cells[cIdx].vx)) / FP,
-                f32(atomicLoad(&cells[cIdx].vy)) / FP,
-                f32(atomicLoad(&cells[cIdx].vz)) / FP,
-              ) / mass;
-
-              let cdx = f32(cx) + 0.5 - p.pos.x;
-              let cdy = f32(cy) + 0.5 - p.pos.y;
-              let cdz = f32(cz) + 0.5 - p.pos.z;
-              let weightedVel = cellVel * weight;
-
-              newVel += weightedVel;
-              newC0 += weightedVel * cdx * 4.0;
-              newC1 += weightedVel * cdy * 4.0;
-              newC2 += weightedVel * cdz * 4.0;
-            }
-          }
+        let g = pos - vec3f(0.5);
+        let fl = floor(g);
+        let b = vec3i(fl);
+        let fr = g - fl;
+        for (var k = 0; k < 8; k++) {
+          let d = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+          let n = b + d;
+          if (!inCells(n)) { continue; }
+          atomicAdd(&acc[6u * NN + cidx(n)], i32(round(tri(fr, d) * FP)));
         }
 
-        p.vel = newVel;
-        p.pos += newVel * DT;
-        p.C0 = newC0;
-        p.C1 = newC1;
-        p.C2 = newC2;
-
-        // Wall clamping
-        p.pos = clamp(p.pos, vec3f(WALL), vec3f(boxSize.x - WALL, boxSize.y - WALL, boxSize.z - WALL));
-
-        particles[pIdx] = p;
+        let home = vec3i(floor(pos));
+        if (inCells(home)) {
+          atomicAdd(&acc[6u * NN + NC + cidx(home)], 1);
+        }
       }
-    `;
 
-    const copyPositionWGSL = `
-      ${particleStruct}
-      struct PosVel {
-        pos: vec3f,
-        speed: f32,
-        vel: vec3f,
-        pad: f32,
-      };
-
-      @group(0) @binding(0) var<storage, read> particles: array<Particle>;
-      @group(0) @binding(1) var<storage, read_write> posvel: array<PosVel>;
-
+      // -- 2. Normalize face velocities, classify cells -----------------
       @compute @workgroup_size(64)
-      fn main(@builtin(global_invocation_id) id: vec3u) {
-        let idx = id.x;
-        if (idx >= ${NUM_PARTICLES}u) { return; }
-        posvel[idx].pos = particles[idx].pos;
-        posvel[idx].speed = length(particles[idx].vel);
-        posvel[idx].vel = particles[idx].vel;
+      fn normalizeGrid(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i < NN) {
+          for (var c = 0u; c < 3u; c++) {
+            let w = f32(atomicLoad(&acc[(c + 3u) * NN + i])) / FP;
+            let s = f32(atomicLoad(&acc[c * NN + i])) / FP;
+            let v = select(0.0, s / w, w > 1e-4);
+            vel[c * NN + i] = v;
+            vel[(c + 3u) * NN + i] = v;
+          }
+        }
+        if (i < NC) {
+          scalars[NC + i] = f32(atomicLoad(&acc[6u * NN + i])) / FP;
+          let count = atomicLoad(&acc[6u * NN + NC + i]);
+          var t = select(0u, 1u, count > 0);
+          if (cells[NC + i] == 1u) { t = 2u; }
+          cells[i] = t;
+          if (t != 1u) { scalars[i] = 0.0; }
+        }
+      }
+
+      // -- 3. Body + fictitious forces, solid boundaries ----------------
+      @compute @workgroup_size(64)
+      fn applyForces(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i >= NN) { return; }
+        let n = nodeCoord(i);
+        for (var c = 0; c < 3; c++) {
+          let tA = cellType(n - axis(c));
+          let tB = cellType(n);
+          let idx = u32(c) * NN + i;
+          if (tA == 2u || tB == 2u) { vel[idx] = 0.0; continue; }
+          if (tA != 1u && tB != 1u) { continue; }
+          let a = accelAt(vec3f(n) + faceOffset(c));
+          vel[idx] += a[c] * sim.dt;
+        }
+      }
+
+      // -- 4. Pressure: red-black SOR, warm-started ---------------------
+      @compute @workgroup_size(64)
+      fn pressureSolve(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i >= NC) { return; }
+        let p = cellCoord(i);
+        if (u32(p.x + p.y + p.z) % 2u != parity.value) { return; }
+        if (cells[i] != 1u) { return; }
+
+        var div =
+          vel[0u * NN + nidx(p + vec3i(1, 0, 0))] - vel[0u * NN + nidx(p)] +
+          vel[1u * NN + nidx(p + vec3i(0, 1, 0))] - vel[1u * NN + nidx(p)] +
+          vel[2u * NN + nidx(p + vec3i(0, 0, 1))] - vel[2u * NN + nidx(p)];
+
+        // Drift correction: push particles apart where they have bunched up
+        let excess = scalars[NC + i] / sim.rho0 - 1.0;
+        if (excess > 0.0) { div -= K_DRIFT * excess; }
+
+        var sum = 0.0;
+        var n = 0.0;
+        for (var k = 0; k < 6; k++) {
+          let ax = axis(k % 3);
+          let q = select(p - ax, p + ax, k >= 3);
+          let t = cellType(q);
+          if (t == 2u) { continue; }
+          n += 1.0;
+          if (t == 1u) { sum += scalars[cidx(q)]; }
+        }
+        if (n == 0.0) { return; }
+        let pNew = (sum - div) / n;
+        scalars[i] = mix(scalars[i], pNew, SOR);
+      }
+
+      // -- 5. Subtract pressure gradient --------------------------------
+      @compute @workgroup_size(64)
+      fn project(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i >= NN) { return; }
+        let n = nodeCoord(i);
+        for (var c = 0; c < 3; c++) {
+          let a = n - axis(c);
+          let tA = cellType(a);
+          let tB = cellType(n);
+          let idx = u32(c) * NN + i;
+          if (tA == 2u || tB == 2u) { vel[idx] = 0.0; continue; }
+          if (tA != 1u && tB != 1u) { continue; }
+          let pA = select(0.0, scalars[cidx(a)], tA == 1u);
+          let pB = select(0.0, scalars[cidx(n)], tB == 1u);
+          vel[idx] -= pB - pA;
+        }
+      }
+
+      // -- 6. Grid to particle, advect, foam, collide -------------------
+      @compute @workgroup_size(64)
+      fn g2p(@builtin(global_invocation_id) id: vec3u) {
+        let pi = id.x;
+        if (pi >= sim.numParticles) { return; }
+        var p = particles[pi];
+        var pos = p.pos.xyz;
+        var foam = p.pos.w;
+        let vOld = p.vel.xyz;
+
+        var pic = vOld + sim.gravity * sim.dt;
+        var flp = pic;
+        for (var c = 0; c < 3; c++) {
+          let s = sampleFace(c, pos);
+          if (s.z > 1e-5) {
+            pic[c] = s.x / s.z;
+            flp[c] = vOld[c] + s.y / s.z;
+          }
+        }
+        var v = mix(pic, flp, sim.flip);
+
+        // Foam: born from impacts and fast surface flow, slowly collapses
+        let rho = sampleDensity(pos) / sim.rho0;
+        let surface = 1.0 - smoothstep(0.45, 0.85, rho);
+        // Pressure acceleration beyond what merely supports the apparent gravity
+        // means an impact (splash, wave breaking against the wall).
+        let aApp = accelAt(pos);
+        let impact = length((v - vOld) / sim.dt - aApp) - length(aApp);
+        foam += sim.foamGain * FOAM_GEN_ACC * max(impact - FOAM_ACC_T, 0.0) * sim.dt * (0.1 + 0.9 * surface);
+        foam += sim.foamGain * FOAM_GEN_SPEED * max(length(v) - FOAM_SPEED_T, 0.0) * sim.dt * surface;
+        foam = clamp(foam - FOAM_DECAY * sim.dt, 0.0, 1.0);
+        v += sim.up * (FOAM_LIFT * foam * sim.dt);
+
+        let speed = length(v);
+        if (speed > VMAX) { v *= VMAX / speed; }
+        pos += v * sim.dt;
+
+        // Free-slip collision with the tapered glass
+        let dx = pos.x - CX;
+        let dz = pos.z - CZ;
+        let r = sqrt(dx * dx + dz * dz);
+        let rw = innerR(pos.y) - WALL_MARGIN;
+        if (r > rw) {
+          let nx = dx / max(r, 1e-5);
+          let nz = dz / max(r, 1e-5);
+          pos.x = CX + nx * rw;
+          pos.z = CZ + nz * rw;
+          let vn = v.x * nx + v.z * nz;
+          if (vn > 0.0) { v.x -= vn * nx; v.z -= vn * nz; }
+        }
+        if (pos.y < YBOT + FLOOR_MARGIN) { pos.y = YBOT + FLOOR_MARGIN; v.y = max(v.y, 0.0); }
+        if (pos.y > YMAX) { pos.y = YMAX; v.y = min(v.y, 0.0); }
+
+        // Keep particles out of voxel-solid cells so they always count as fluid
+        for (var it = 0; it < 4; it++) {
+          let cell = vec3i(floor(pos));
+          if (!inCells(cell) || cells[NC + cidx(cell)] != 1u) { break; }
+          let ex = pos.x - CX;
+          let ez = pos.z - CZ;
+          let er = max(sqrt(ex * ex + ez * ez), 1e-5);
+          pos.x -= ex / er * 0.35;
+          pos.z -= ez / er * 0.35;
+        }
+
+        p.pos = vec4f(pos, foam);
+        p.vel = vec4f(v, 0.0);
+        particles[pi] = p;
+      }
+
+      // -- 7. Carbonation: passive bubble tracers -----------------------
+      @compute @workgroup_size(64)
+      fn bubbleStep(@builtin(global_invocation_id) id: vec3u) {
+        let bi = id.x;
+        if (bi >= sim.numBubbles) { return; }
+        let b = bubbles[bi];
+        var pos = b.xyz;
+        var vis = b.w;
+
+        var v = vec3f(0.0);
+        for (var c = 0; c < 3; c++) {
+          let s = sampleFace(c, pos);
+          if (s.z > 1e-5) { v[c] = s.x / s.z; }
+        }
+        var seed = pcg(bi * 9781u + sim.frame * 6271u + 17u);
+        let rise = 0.35 + 0.25 * (f32(pcg(bi * 31u + 7u)) / 4294967295.0);
+        let fb = f32(bi);
+        let wobble = vec3f(sin(sim.time * 2.3 + fb), 0.0, cos(sim.time * 1.9 + fb * 1.7)) * 0.05;
+        pos += (v + sim.up * rise + wobble) * sim.frameDt;
+
+        let rho = sampleDensity(pos) / sim.rho0;
+        let r = length(vec2f(pos.x - CX, pos.z - CZ));
+        let inside = r < innerR(pos.y) - 1.0 && pos.y > YBOT + 0.5 && pos.y < YMAX;
+        if (rho < 0.6 || !inside) {
+          // Respawn, mostly at a few nucleation sites on the glass floor
+          let u1 = rnd(&seed);
+          let u2 = rnd(&seed);
+          let u3 = rnd(&seed);
+          var ang: f32;
+          var rad: f32;
+          if (u1 < 0.45) {
+            let site = f32(bi % 7u);
+            ang = site * 2.39996 + 0.3 + (u2 - 0.5) * 0.05;
+            rad = 3.0 + (site * 1.9) % 11.0 + (u3 - 0.5) * 1.5;
+          } else {
+            ang = u2 * 6.28318;
+            rad = sqrt(u3) * (RB - 2.5);
+          }
+          pos = vec3f(CX + cos(ang) * rad, YBOT + 1.0 + rnd(&seed) * 1.5, CZ + sin(ang) * rad);
+          vis = 0.0;
+        } else {
+          vis = min(vis + sim.frameDt * 0.1, 1.0);
+        }
+        bubbles[bi] = vec4f(pos, vis);
       }
     `;
 
-    const renderVertWGSL = `
-      struct RenderUniforms {
-        viewProj: mat4x4f,
+    // =====================================================================
+    // WGSL: rendering (screen-space fluid)
+    // =====================================================================
+    const renderUniformsWGSL = /* wgsl */`
+      struct RU {
+        view: mat4x4f,
+        proj: mat4x4f,
+        model: mat4x4f,
+        invModel: mat4x4f,
         invView: mat4x4f,
         camPos: vec4f,
+        params: vec4f,   // width, height, tan(fovY/2), time
+        params2: vec4f,  // aspect, particle radius, pixels per unit at depth 1, 0
       };
+      @group(0) @binding(0) var<uniform> ru: RU;
+    `;
 
-      struct PosVel {
-        pos: vec3f,
-        speed: f32,
-        vel: vec3f,
-        pad: f32,
-      };
+    const particleRenderWGSL = /* wgsl */`
+      ${renderUniformsWGSL}
+      struct Particle { pos: vec4f, vel: vec4f };
+      @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 
-      @group(0) @binding(0) var<uniform> u: RenderUniforms;
-      @group(0) @binding(1) var<storage, read> posvel: array<PosVel>;
+      const THICK_SCALE: f32 = ${f(THICK_SCALE)};
 
       struct VOut {
-        @builtin(position) pos: vec4f,
+        @builtin(position) clip: vec4f,
         @location(0) uv: vec2f,
-        @location(1) speed: f32,
-        @location(2) worldPos: vec3f,
+        @location(1) vc: vec3f,
+        @location(2) foam: f32,
+        @location(3) rad: f32,
       };
 
-      const RADIUS: f32 = 0.38;
-      const GS: f32 = ${GRID_SIZE}.0;
-
       @vertex
-      fn main(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> VOut {
-        var corners: array<vec2f, 6>;
-        corners[0] = vec2f(-1.0, -1.0);
-        corners[1] = vec2f(1.0, -1.0);
-        corners[2] = vec2f(-1.0, 1.0);
-        corners[3] = vec2f(-1.0, 1.0);
-        corners[4] = vec2f(1.0, -1.0);
-        corners[5] = vec2f(1.0, 1.0);
-        let uv = corners[vIdx];
+      fn vsParticle(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+        var corners = array<vec2f, 6>(
+          vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+          vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+        let uv = corners[vi];
+        let p = particles[ii];
+        let foam = p.pos.w;
+        let rad = ru.params2.y * (1.0 + 0.25 * foam);
+        let vc = (ru.view * ru.model * vec4f(p.pos.xyz, 1.0)).xyz;
+        var o: VOut;
+        o.clip = ru.proj * vec4f(vc + vec3f(uv * rad, 0.0), 1.0);
+        o.uv = uv;
+        o.vc = vc;
+        o.foam = foam;
+        o.rad = rad;
+        return o;
+      }
 
-        let p = posvel[iIdx];
-        let worldPos = (p.pos / GS - 0.5) * 2.0;
+      struct DepthOut {
+        @location(0) depth: f32,
+        @builtin(frag_depth) z: f32,
+      };
 
-        let right = vec3f(u.invView[0][0], u.invView[1][0], u.invView[2][0]);
-        let up = vec3f(u.invView[0][1], u.invView[1][1], u.invView[2][1]);
-        let offset = (right * uv.x + up * uv.y) * RADIUS / GS * 2.0;
+      @fragment
+      fn fsDepth(i: VOut) -> DepthOut {
+        let r2 = dot(i.uv, i.uv);
+        if (r2 > 1.0) { discard; }
+        let vp = i.vc + vec3f(i.uv * i.rad, sqrt(1.0 - r2) * i.rad);
+        let c = ru.proj * vec4f(vp, 1.0);
+        var o: DepthOut;
+        o.depth = -vp.z;
+        o.z = c.z / c.w;
+        return o;
+      }
 
-        var out: VOut;
-        out.pos = u.viewProj * vec4f(worldPos + offset, 1.0);
-        out.uv = uv;
-        out.speed = p.speed;
-        out.worldPos = worldPos;
-        return out;
+      @fragment
+      fn fsThick(i: VOut) -> @location(0) vec4f {
+        let r2 = dot(i.uv, i.uv);
+        if (r2 > 1.0) { discard; }
+        let t = 2.0 * sqrt(1.0 - r2) * i.rad * THICK_SCALE;
+        return vec4f(t * (1.0 - i.foam), t * i.foam, 0.0, 0.0);
       }
     `;
 
-    const renderFragWGSL = `
-      struct RenderUniforms {
-        viewProj: mat4x4f,
-        invView: mat4x4f,
-        camPos: vec4f,
+    const bubbleRenderWGSL = /* wgsl */`
+      ${renderUniformsWGSL}
+      @group(0) @binding(1) var<storage, read> bubbles: array<vec4f>;
+
+      struct VOut {
+        @builtin(position) clip: vec4f,
+        @location(0) uv: vec2f,
+        @location(1) vis: f32,
       };
 
-      @group(0) @binding(0) var<uniform> u: RenderUniforms;
+      @vertex
+      fn vsBubble(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+        var corners = array<vec2f, 6>(
+          vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+          vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+        let uv = corners[vi];
+        let b = bubbles[ii];
+        var o: VOut;
+        o.uv = uv;
+        o.vis = b.w;
+        if (b.w < 0.02) {
+          o.clip = vec4f(2.0, 2.0, 2.0, 1.0);
+          return o;
+        }
+        let size = 0.2 + 0.2 * fract(f32(ii) * 0.618034);
+        let vc = (ru.view * ru.model * vec4f(b.xyz, 1.0)).xyz;
+        o.clip = ru.proj * vec4f(vc + vec3f(uv * size, 0.0), 1.0);
+        return o;
+      }
 
       @fragment
-      fn main(
-        @location(0) uv: vec2f,
-        @location(1) speed: f32,
-        @location(2) worldPos: vec3f,
-      ) -> @location(0) vec4f {
-        let r2 = dot(uv, uv);
-        if (r2 > 1.0) { discard; }
+      fn fsBubble(i: VOut) -> @location(0) vec4f {
+        let r = length(i.uv);
+        if (r > 1.0) { discard; }
+        let a = smoothstep(1.0, 0.55, r) * (0.35 + 0.65 * smoothstep(0.2, 0.75, r)) * i.vis;
+        return vec4f(0.0, 0.0, a, 0.0);
+      }
+    `;
 
-        let nz = sqrt(1.0 - r2);
-        let normal = normalize(vec3f(uv.x, uv.y, nz));
+    const fullscreenWGSL = /* wgsl */`
+      @vertex
+      fn vsFull(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(-1.0, 1.0), vec2f(3.0, 1.0));
+        return vec4f(p[i], 0.0, 1.0);
+      }
+    `;
 
-        let lightDir = normalize(vec3f(0.3, 0.8, 0.5));
-        let diff = max(dot(normal, lightDir), 0.0) * 0.7 + 0.3;
+    // Separable bilateral filter on linear depth
+    const filterWGSL = /* wgsl */`
+      ${renderUniformsWGSL}
+      ${fullscreenWGSL}
+      @group(0) @binding(1) var src: texture_2d<f32>;
+      @group(0) @binding(2) var<uniform> dir: vec4f;
 
-        let t = clamp(speed * 0.3, 0.0, 1.0);
-        let deepAmber = vec3f(0.6, 0.35, 0.05);
-        let golden = vec3f(0.9, 0.75, 0.15);
-        let foam = vec3f(1.0, 0.97, 0.8);
-        var color: vec3f;
-        if (t < 0.5) {
-          color = mix(deepAmber, golden, t * 2.0);
-        } else {
-          color = mix(golden, foam, (t - 0.5) * 2.0);
+      const FILTER_WORLD: f32 = 3.0;
+      const MAXR: i32 = 24;
+      const DEPTH_SIGMA: f32 = 1.5;
+
+      @fragment
+      fn fsFilter(@builtin(position) fc: vec4f) -> @location(0) f32 {
+        let px = vec2i(fc.xy);
+        let d0 = textureLoad(src, px, 0).r;
+        if (d0 <= 0.0) { return 0.0; }
+        let rpx = clamp(FILTER_WORLD * ru.params2.z / d0, 1.0, f32(MAXR));
+        let ir = i32(rpx);
+        let sig = rpx * 0.5;
+        let stp = vec2i(dir.xy);
+        let dims = vec2i(textureDimensions(src));
+        var sum = 0.0;
+        var wsum = 0.0;
+        for (var i = -MAXR; i <= MAXR; i++) {
+          if (abs(i) > ir) { continue; }
+          let q = clamp(px + stp * i, vec2i(0), dims - vec2i(1));
+          let d = textureLoad(src, q, 0).r;
+          if (d <= 0.0) { continue; }
+          let dd = (d - d0) / DEPTH_SIGMA;
+          let w = exp(-f32(i * i) / (2.0 * sig * sig) - dd * dd);
+          sum += d * w;
+          wsum += w;
+        }
+        return sum / wsum;
+      }
+    `;
+
+    const compositeWGSL = /* wgsl */`
+      ${renderUniformsWGSL}
+      ${fullscreenWGSL}
+      @group(0) @binding(1) var depthTex: texture_2d<f32>;
+      @group(0) @binding(2) var thickTex: texture_2d<f32>;
+
+      const CX: f32 = ${f(CX)};
+      const CZ: f32 = ${f(CZ)};
+      const YBASE: f32 = ${f(YBASE)};
+      const YRIM: f32 = ${f(YRIM)};
+      const SLOPE: f32 = ${f(SLOPE)};
+      const A0: f32 = ${f(RB + WALL - SLOPE * YBOT)};  // outer radius = A0 + SLOPE * y
+      const WALL: f32 = ${f(WALL)};
+      const RB: f32 = ${f(RB)};
+      const YBOT: f32 = ${f(YBOT)};
+      const BASE_T: f32 = ${f(BASE_T)};
+      const LDIR: vec3f = vec3f(0.4494, 0.7990, 0.3995);
+
+      const BEER_SIGMA: vec3f = vec3f(0.018, 0.055, 0.2);
+      const BEER_GLOW: vec3f = vec3f(0.55, 0.26, 0.03);
+      const FOAM_DENS: f32 = 0.4;
+
+      fn hash3(p: vec3f) -> f32 {
+        return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453);
+      }
+      fn vnoise(p: vec3f) -> f32 {
+        let i = floor(p);
+        let fr = fract(p);
+        let u = fr * fr * (3.0 - 2.0 * fr);
+        return mix(
+          mix(mix(hash3(i), hash3(i + vec3f(1, 0, 0)), u.x),
+              mix(hash3(i + vec3f(0, 1, 0)), hash3(i + vec3f(1, 1, 0)), u.x), u.y),
+          mix(mix(hash3(i + vec3f(0, 0, 1)), hash3(i + vec3f(1, 0, 1)), u.x),
+              mix(hash3(i + vec3f(0, 1, 1)), hash3(i + vec3f(1, 1, 1)), u.x), u.y),
+          u.z);
+      }
+
+      // Moody bar: warm backlight, strip lights for glass streaks, bokeh
+      fn env(d: vec3f) -> vec3f {
+        var c = mix(vec3f(0.02, 0.017, 0.015), vec3f(0.09, 0.062, 0.04), smoothstep(-0.35, 0.02, d.y));
+        c = mix(c, vec3f(0.035, 0.035, 0.045), smoothstep(0.02, 0.7, d.y));
+        let back = max(dot(d, vec3f(0.0, -0.119, -0.993)), 0.0);
+        c += vec3f(1.0, 0.62, 0.26) * (0.035 * pow(back, 4.0) + 2.2 * pow(back, 60.0));
+        let az = atan2(d.x, d.z);
+        let yMask = smoothstep(-0.25, -0.05, d.y) * (1.0 - smoothstep(0.55, 0.8, d.y));
+        c += vec3f(1.0, 0.97, 0.92) * 5.0 * yMask * (1.0 - smoothstep(0.03, 0.07, abs(az - 0.95)));
+        c += vec3f(0.9, 0.93, 1.0) * 2.5 * yMask * (1.0 - smoothstep(0.02, 0.05, abs(az + 1.1)));
+        c += vec3f(1.0, 0.95, 0.85) * 20.0 * pow(max(dot(d, LDIR), 0.0), 800.0);
+        for (var i = 0; i < 9; i++) {
+          let fi = f32(i);
+          let bd = normalize(vec3f(sin(fi * 2.7 + 0.4) * 0.75, 0.05 + fract(fi * 0.618) * 0.3, -1.0));
+          let sz = 0.025 + fract(fi * 0.37) * 0.03;
+          let k = smoothstep(cos(sz), cos(sz * 0.8), dot(d, bd));
+          c += mix(vec3f(1.0, 0.55, 0.2), vec3f(1.0, 0.85, 0.55), fract(fi * 0.43)) * k * 0.35;
+        }
+        return c;
+      }
+
+      fn sdRoundRect(q: vec2f, center: vec2f, halfSize: vec2f, r: f32) -> f32 {
+        let d = abs(q - center) - halfSize + vec2f(r);
+        return length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;
+      }
+
+      // Aluminium laptop deck the glass stands on (glass-frame plane y = YBASE)
+      fn deckColor(q: vec2f, rd: vec3f) -> vec3f {
+        var albedo = vec3f(0.30, 0.305, 0.32);
+        let kb = sdRoundRect(q, vec2f(-55.0, -54.0), vec2f(84.0, 24.0), 3.0);
+        if (kb < 0.0) {
+          albedo = vec3f(0.17, 0.17, 0.18);
+          let cell = (q - vec2f(-139.0, -78.0)) / 9.33;
+          let fr = fract(cell);
+          let key = smoothstep(0.06, 0.1, fr.x) * smoothstep(0.94, 0.9, fr.x)
+                  * smoothstep(0.06, 0.1, fr.y) * smoothstep(0.94, 0.9, fr.y);
+          albedo = mix(albedo, vec3f(0.03, 0.03, 0.035), key);
+        }
+        let tp = sdRoundRect(q, vec2f(-74.0, 6.0), vec2f(34.0, 24.0), 3.0);
+        if (tp < 0.0) { albedo = vec3f(0.33, 0.335, 0.35); }
+        albedo *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.6, abs(tp)));
+
+        let nW = normalize((ru.model * vec4f(0.0, 1.0, 0.0, 0.0)).xyz);
+        let diff = max(dot(nW, LDIR), 0.0);
+        var col = albedo * (0.12 + 0.6 * diff) + env(reflect(rd, nW)) * 0.08;
+        let edge = sdRoundRect(q, vec2f(-52.0, -21.0), vec2f(98.0, 63.0), 10.0);
+        col += vec3f(0.15) * smoothstep(-1.2, -0.2, edge);
+
+        // Contact shadow and amber light that made it through the beer
+        let gd = length(q + vec2f(LDIR.x, LDIR.z) * 8.0) - 17.5;
+        col *= mix(0.35, 1.0, smoothstep(-6.0, 16.0, gd));
+        col += vec3f(1.0, 0.55, 0.12) * 0.22 * (1.0 - smoothstep(-10.0, 4.0, gd));
+        return col;
+      }
+
+      fn scene(ro: vec3f, rd: vec3f) -> vec3f {
+        let o = (ru.invModel * vec4f(ro, 1.0)).xyz;
+        let d = (ru.invModel * vec4f(rd, 0.0)).xyz;
+        if (d.y < -1e-4) {
+          let t = (YBASE - o.y) / d.y;
+          if (t > 0.0) {
+            let p = o + d * t;
+            let q = vec2f(p.x - CX, p.z - CZ);
+            if (sdRoundRect(q, vec2f(-52.0, -21.0), vec2f(98.0, 63.0), 10.0) < 0.0) {
+              return deckColor(q, rd);
+            }
+          }
+        }
+        return env(rd);
+      }
+
+      fn shadeGlass(col: vec3f, rd: vec3f, pG: vec3f, nG: vec3f, isBase: bool, isBack: bool) -> vec3f {
+        var n = normalize((ru.model * vec4f(nG, 0.0)).xyz);
+        if (isBack) { n = -n; }
+        let cosT = abs(dot(rd, n));
+        let F = 0.04 + 0.96 * pow(1.0 - cosT, 5.0);
+        let path = select(WALL, BASE_T, isBase) / max(cosT, 0.12);
+        let tint = exp(-path * vec3f(0.035, 0.012, 0.028));
+        let r = reflect(rd, n);
+        let spec = pow(max(dot(r, LDIR), 0.0), 300.0) * 4.0;
+        let rim = smoothstep(YRIM - 1.0, YRIM, pG.y) * 0.5;
+        let k = select(1.0, 0.6, isBack);
+        return col * tint * (1.0 - F * k) + (env(r) * F + vec3f(spec + rim)) * k;
+      }
+
+      fn viewPosAt(px: vec2i) -> vec4f {
+        let dims = vec2i(textureDimensions(depthTex));
+        let q = clamp(px, vec2i(0), dims - vec2i(1));
+        let d = textureLoad(depthTex, q, 0).r;
+        let ndc = vec2f((f32(q.x) + 0.5) / ru.params.x * 2.0 - 1.0,
+                        1.0 - (f32(q.y) + 0.5) / ru.params.y * 2.0);
+        let t = ru.params.z;
+        return vec4f(ndc.x * t * ru.params2.x * d, ndc.y * t * d, -d, select(0.0, 1.0, d > 0.0));
+      }
+
+      fn aces(x: vec3f) -> vec3f {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+      }
+
+      @fragment
+      fn fsComposite(@builtin(position) fc: vec4f) -> @location(0) vec4f {
+        let px = vec2i(fc.xy);
+        let ndc = vec2f(fc.x / ru.params.x * 2.0 - 1.0, 1.0 - fc.y / ru.params.y * 2.0);
+        let rdV = normalize(vec3f(ndc.x * ru.params.z * ru.params2.x, ndc.y * ru.params.z, -1.0));
+        let rd = normalize((ru.invView * vec4f(rdV, 0.0)).xyz);
+        let ro = ru.camPos.xyz;
+        var col = scene(ro, rd);
+
+        // Ray vs. glass (outer cone + base disc), in glass frame
+        let oG = (ru.invModel * vec4f(ro, 1.0)).xyz;
+        let dG = (ru.invModel * vec4f(rd, 0.0)).xyz;
+        var ts = array<f32, 3>(0.0, 0.0, 0.0);
+        var ns = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+        var bs = array<bool, 3>(false, false, false);
+        var cnt = 0;
+        let ox = oG.x - CX;
+        let oz = oG.z - CZ;
+        let k0 = A0 + SLOPE * oG.y;
+        let A = dG.x * dG.x + dG.z * dG.z - SLOPE * SLOPE * dG.y * dG.y;
+        let B = 2.0 * (ox * dG.x + oz * dG.z - SLOPE * k0 * dG.y);
+        let C = ox * ox + oz * oz - k0 * k0;
+        let disc = B * B - 4.0 * A * C;
+        if (disc > 0.0 && abs(A) > 1e-6) {
+          let sq = sqrt(disc);
+          for (var s = 0; s < 2; s++) {
+            let t = (-B + select(-sq, sq, s == 1)) / (2.0 * A);
+            let p = oG + dG * t;
+            if (t > 0.0 && p.y >= YBASE && p.y <= YRIM) {
+              ts[cnt] = t;
+              ns[cnt] = normalize(vec3f(p.x - CX, -SLOPE * (A0 + SLOPE * p.y), p.z - CZ));
+              bs[cnt] = false;
+              cnt++;
+            }
+          }
+        }
+        if (abs(dG.y) > 1e-5) {
+          let t = (YBASE - oG.y) / dG.y;
+          let p = oG + dG * t;
+          if (t > 0.0 && length(vec2f(p.x - CX, p.z - CZ)) <= A0 + SLOPE * YBASE) {
+            ts[cnt] = t;
+            ns[cnt] = vec3f(0.0, -1.0, 0.0);
+            bs[cnt] = true;
+            cnt++;
+          }
+        }
+        var iNear = 0;
+        var iFar = 0;
+        for (var i = 1; i < cnt; i++) {
+          if (ts[i] < ts[iNear]) { iNear = i; }
+          if (ts[i] > ts[iFar]) { iFar = i; }
+        }
+        if (cnt >= 1) {
+          col = shadeGlass(col, rd, oG + dG * ts[iFar], ns[iFar], bs[iFar], true);
         }
 
-        let rim = pow(1.0 - nz, 3.0) * 0.4;
-        color += vec3f(0.8, 0.65, 0.2) * rim;
+        // Fluid surface from smoothed depth
+        let dC = textureLoad(depthTex, px, 0).r;
+        let th = textureLoad(thickTex, px, 0);
+        if (dC > 0.0) {
+          let c0 = viewPosAt(px);
+          let pr = viewPosAt(px + vec2i(1, 0));
+          let pl = viewPosAt(px - vec2i(1, 0));
+          let pu = viewPosAt(px - vec2i(0, 1));
+          let pd = viewPosAt(px + vec2i(0, 1));
+          var ddx = pr.xyz - c0.xyz;
+          if (pr.w < 0.5 || (pl.w > 0.5 && abs(c0.z - pl.z) < abs(pr.z - c0.z))) { ddx = c0.xyz - pl.xyz; }
+          if (pr.w < 0.5 && pl.w < 0.5) { ddx = vec3f(1.0, 0.0, 0.0); }
+          var ddy = pd.xyz - c0.xyz;
+          if (pd.w < 0.5 || (pu.w > 0.5 && abs(c0.z - pu.z) < abs(pd.z - c0.z))) { ddy = c0.xyz - pu.xyz; }
+          if (pd.w < 0.5 && pu.w < 0.5) { ddy = vec3f(0.0, -1.0, 0.0); }
+          // Slightly flatten normals: hides particle-scale noise in refraction
+          let nV = normalize(mix(normalize(cross(ddy, ddx)), vec3f(0.0, 0.0, 1.0), 0.25));
+          var n = normalize((ru.invView * vec4f(nV, 0.0)).xyz);
+          let wp = (ru.invView * vec4f(c0.xyz, 1.0)).xyz;
+          let wpG = (ru.invModel * vec4f(wp, 1.0)).xyz;
 
-        color *= diff;
-        return vec4f(color, 1.0);
+          // Where the liquid touches the glass its surface is the glass wall:
+          // use the smooth analytic normal instead of the voxel staircase.
+          let rel = vec2f(wpG.x - CX, wpG.z - CZ);
+          let rWall = RB + SLOPE * (wpG.y - YBOT);
+          let wallness = smoothstep(rWall - 3.0, rWall - 1.0, length(rel));
+          let wallN = normalize((ru.model * vec4f(rel.x, -SLOPE * rWall, rel.y, 0.0)).xyz);
+          let facing = select(-wallN, wallN, dot(wallN, rd) < 0.0);
+          n = normalize(mix(n, facing, wallness));
+
+          let beerT = th.r;
+          let foamT = th.g;
+          let cosV = clamp(dot(-rd, n), 0.0, 1.0);
+          let F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+          let behind = scene(wp, refract(rd, n, 1.0 / 1.33));
+          let T = exp(-BEER_SIGMA * beerT);
+          let body = behind * T * 0.92 + BEER_GLOW * (vec3f(1.0) - T);
+          let R = reflect(rd, n);
+          let beer = mix(body, env(R), F) + vec3f(1.0, 0.95, 0.85) * pow(max(dot(R, LDIR), 0.0), 150.0) * 2.0;
+
+          let cover = 1.0 - exp(-foamT * FOAM_DENS);
+          let grain = 0.8 + 0.3 * vnoise(wpG * 1.6) + 0.1 * vnoise(wpG * 5.0);
+          let diff = max(dot(n, LDIR), 0.0);
+          let foamCol = vec3f(0.96, 0.91, 0.80) * (0.28 + 0.75 * diff) * grain + env(n) * 0.15;
+
+          var fluid = mix(beer, foamCol, cover);
+          fluid += vec3f(1.0, 0.9, 0.7) * min(th.b, 1.0) * 0.3 * (1.0 - cover);
+          col = mix(col, fluid, smoothstep(0.05, 1.2, beerT + foamT));
+        }
+
+        if (cnt >= 2) {
+          col = shadeGlass(col, rd, oG + dG * ts[iNear], ns[iNear], bs[iNear], false);
+        }
+
+        col *= 1.0 - 0.25 * dot(ndc * 0.7, ndc * 0.7);
+        col = aces(col * 1.1);
+        return vec4f(pow(col, vec3f(1.0 / 2.2)), 1.0);
       }
     `;
 
@@ -657,363 +1106,536 @@
         return false;
       }
 
-      const adapter = await navigator.gpu.requestAdapter();
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (!adapter) {
         alert('No WebGPU adapter found');
         return false;
       }
 
       device = await adapter.requestDevice();
-
-      device.lost.then((info) => {
-        console.error('WebGPU device lost:', info.message);
-      });
-
-      // Log uncaptured errors
-      device.onuncapturederror = (event) => {
-        console.error('WebGPU error:', event.error.message);
-      };
+      device.lost.then((info) => console.error('WebGPU device lost:', info.message));
+      device.onuncapturederror = (event) => console.error('WebGPU error:', event.error.message);
 
       const canvas = document.getElementById('canvas');
       context = canvas.getContext('webgpu');
       canvasFormat = navigator.gpu.getPreferredCanvasFormat();
       context.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
-
-      function resize() {
-        canvas.width = window.innerWidth * devicePixelRatio;
-        canvas.height = window.innerHeight * devicePixelRatio;
-      }
-      resize();
-      window.addEventListener('resize', resize);
-
       return true;
     }
 
     // =====================================================================
-    // Buffer Creation & Particle Init
+    // Buffers & initial state
     // =====================================================================
-    function createBuffers() {
-      // Particle: 5 x vec4f = 80 bytes per particle
-      const particleData = new Float32Array(NUM_PARTICLES * 20);
-
-      // Dam-break: fill lower-left octant
-      const spacing = 0.5;
-      const halfGrid = GRID_SIZE / 2;
-      const positions = [];
-
-      for (let x = 3; x < halfGrid; x += spacing) {
-        for (let y = 3; y < halfGrid; y += spacing) {
-          for (let z = 3; z < halfGrid; z += spacing) {
-            if (positions.length >= NUM_PARTICLES) break;
-            positions.push([
-              x + (Math.random() - 0.5) * 0.2,
-              y + (Math.random() - 0.5) * 0.2,
-              z + (Math.random() - 0.5) * 0.2,
-            ]);
+    function generateParticles() {
+      const out = [];
+      for (let y = YBOT + FLOOR_MARGIN + 0.1; y < FOAM_TOP; y += SPACING) {
+        const rMax = innerRadius(y) - SOLID_INSET;
+        for (let x = CX - rMax; x <= CX + rMax; x += SPACING) {
+          for (let z = CZ - rMax; z <= CZ + rMax; z += SPACING) {
+            const jx = x + (Math.random() - 0.5) * SPACING * 0.3;
+            const jy = y + (Math.random() - 0.5) * SPACING * 0.3;
+            const jz = z + (Math.random() - 0.5) * SPACING * 0.3;
+            if (Math.hypot(jx - CX, jz - CZ) > rMax) continue;
+            out.push(jx, jy, jz, jy > BEER_TOP ? 1 : 0, 0, 0, 0, 0);
           }
-          if (positions.length >= NUM_PARTICLES) break;
         }
-        if (positions.length >= NUM_PARTICLES) break;
       }
+      return new Float32Array(out);
+    }
 
-      while (positions.length < NUM_PARTICLES) {
-        positions.push([
-          3 + Math.random() * (halfGrid - 4),
-          3 + Math.random() * (halfGrid - 4),
-          3 + Math.random() * (halfGrid - 4),
-        ]);
-      }
+    function solidMask() {
+      const cells = new Uint32Array(NC * 2);
+      for (let k = 0; k < NZ; k++)
+        for (let j = 0; j < NY; j++)
+          for (let i = 0; i < NX; i++) {
+            const y = j + 0.5;
+            const r = Math.hypot(i + 0.5 - CX, k + 0.5 - CZ);
+            const border = i === 0 || j === 0 || k === 0 || i === NX - 1 || j === NY - 1 || k === NZ - 1;
+            // Every non-solid cell must be reachable by particles (clamp radius beyond
+            // the cell's outer edge), or empty cells next to the wall act as a free
+            // surface and the fluid drains into them.
+            const solid = border || y < YBOT || y > NY - 1.5 || r > innerRadius(y) - SOLID_INSET;
+            cells[NC + i + NX * (j + NY * k)] = solid ? 1 : 0;
+          }
+      return cells;
+    }
 
-      for (let i = 0; i < NUM_PARTICLES; i++) {
-        const base = i * 20;
-        particleData[base + 0] = positions[i][0];
-        particleData[base + 1] = positions[i][1];
-        particleData[base + 2] = positions[i][2];
-        // rest (vel, C) stays 0
+    function initialBubbles() {
+      const data = new Float32Array(NUM_BUBBLES * 4);
+      for (let i = 0; i < NUM_BUBBLES; i++) {
+        data[i * 4 + 0] = CX;
+        data[i * 4 + 1] = 0;
+        data[i * 4 + 2] = CZ;
       }
+      return data;
+    }
+
+    function createBuffers() {
+      const particles = generateParticles();
+      numParticles = particles.length / 8;
 
       particleBuffer = device.createBuffer({
-        size: NUM_PARTICLES * 80,
+        size: particles.byteLength,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      device.queue.writeBuffer(particleBuffer, 0, particleData);
+      device.queue.writeBuffer(particleBuffer, 0, particles);
 
-      cellBuffer = device.createBuffer({
-        size: GRID_CELLS * 16,
-        usage: GPUBufferUsage.STORAGE,
+      accBuffer = device.createBuffer({
+        size: (6 * NN + 2 * NC) * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      velBuffer = device.createBuffer({ size: 6 * NN * 4, usage: GPUBufferUsage.STORAGE });
+
+      cellsBuffer = device.createBuffer({
+        size: 2 * NC * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(cellsBuffer, 0, solidMask());
+
+      scalarsBuffer = device.createBuffer({
+        size: 2 * NC * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
 
-      posvelBuffer = device.createBuffer({
-        size: NUM_PARTICLES * 32,
-        usage: GPUBufferUsage.STORAGE,
+      bubbleBuffer = device.createBuffer({
+        size: NUM_BUBBLES * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      device.queue.writeBuffer(bubbleBuffer, 0, initialBubbles());
 
-      gravityBuffer = device.createBuffer({
-        size: 16,
+      simUniformBuffer = device.createBuffer({
+        size: 96,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      device.queue.writeBuffer(gravityBuffer, 0, new Float32Array([0, -0.3, 0, 0]));
-
-      boxSizeBuffer = device.createBuffer({
-        size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      parityBuffers = [0, 1].map(v => {
+        const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(b, 0, new Uint32Array([v, 0, 0, 0]));
+        return b;
       });
-      device.queue.writeBuffer(boxSizeBuffer, 0, new Float32Array([GRID_SIZE, GRID_SIZE, GRID_SIZE, 0]));
 
-      // Render uniforms: viewProj(64) + invView(64) + camPos(16) = 144
       renderUniformBuffer = device.createBuffer({
-        size: 144,
+        size: 96 * 4,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
+      filterDirBuffers = [[1, 0], [0, 1]].map(d => {
+        const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(b, 0, new Float32Array([d[0], d[1], 0, 0]));
+        return b;
+      });
+    }
+
+    function refill() {
+      if (!started) return;
+      const particles = generateParticles().subarray(0, numParticles * 8);
+      device.queue.writeBuffer(particleBuffer, 0, particles);
+      device.queue.writeBuffer(bubbleBuffer, 0, initialBubbles());
+      const encoder = device.createCommandEncoder();
+      encoder.clearBuffer(scalarsBuffer);
+      device.queue.submit([encoder.finish()]);
     }
 
     // =====================================================================
-    // Compute Pipelines
+    // Pipelines
     // =====================================================================
-    function createComputePipelines() {
-      function makeComputePipeline(code, label) {
-        const module = device.createShaderModule({ code, label });
-        return device.createComputePipeline({
-          layout: 'auto',
-          compute: { module, entryPoint: 'main' },
-          label,
-        });
-      }
-
-      const clearPipeline = makeComputePipeline(clearGridWGSL, 'clearGrid');
-      const p2g1Pipeline = makeComputePipeline(p2g1WGSL, 'p2g1');
-      const p2g2Pipeline = makeComputePipeline(p2g2WGSL, 'p2g2');
-      const updatePipeline = makeComputePipeline(updateGridWGSL, 'updateGrid');
-      const g2pPipeline = makeComputePipeline(g2pWGSL, 'g2p');
-      const copyPipeline = makeComputePipeline(copyPositionWGSL, 'copyPosition');
-
-      const clearBG = device.createBindGroup({
-        layout: clearPipeline.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: { buffer: cellBuffer } }],
+    function createSimPipelines() {
+      const module = device.createShaderModule({ code: simWGSL, label: 'sim' });
+      const storage = (binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } });
+      const uniform = (binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } });
+      const layout = device.createBindGroupLayout({
+        entries: [uniform(0), storage(1), storage(2), storage(3), storage(4), storage(5), storage(6), uniform(7)],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const make = (entryPoint) => device.createComputePipeline({
+        layout: pipelineLayout,
+        compute: { module, entryPoint },
+        label: entryPoint,
       });
 
-      const p2g1BG = device.createBindGroup({
-        layout: p2g1Pipeline.getBindGroupLayout(0),
+      simPipelines = {
+        p2g: make('p2g'),
+        normalize: make('normalizeGrid'),
+        forces: make('applyForces'),
+        pressure: make('pressureSolve'),
+        project: make('project'),
+        g2p: make('g2p'),
+        bubbles: make('bubbleStep'),
+      };
+
+      simBindGroups = parityBuffers.map(pb => device.createBindGroup({
+        layout,
         entries: [
-          { binding: 0, resource: { buffer: particleBuffer } },
-          { binding: 1, resource: { buffer: cellBuffer } },
+          { binding: 0, resource: { buffer: simUniformBuffer } },
+          { binding: 1, resource: { buffer: particleBuffer } },
+          { binding: 2, resource: { buffer: accBuffer } },
+          { binding: 3, resource: { buffer: velBuffer } },
+          { binding: 4, resource: { buffer: cellsBuffer } },
+          { binding: 5, resource: { buffer: scalarsBuffer } },
+          { binding: 6, resource: { buffer: bubbleBuffer } },
+          { binding: 7, resource: { buffer: pb } },
         ],
-      });
-
-      const p2g2BG = device.createBindGroup({
-        layout: p2g2Pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: particleBuffer } },
-          { binding: 1, resource: { buffer: cellBuffer } },
-        ],
-      });
-
-      const updateBG = device.createBindGroup({
-        layout: updatePipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: cellBuffer } },
-          { binding: 1, resource: { buffer: gravityBuffer } },
-        ],
-      });
-
-      const g2pBG = device.createBindGroup({
-        layout: g2pPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: particleBuffer } },
-          { binding: 1, resource: { buffer: cellBuffer } },
-          { binding: 2, resource: { buffer: boxSizeBuffer } },
-        ],
-      });
-
-      const copyBG = device.createBindGroup({
-        layout: copyPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: particleBuffer } },
-          { binding: 1, resource: { buffer: posvelBuffer } },
-        ],
-      });
-
-      const gridDispatch = Math.ceil(GRID_CELLS / 64);
-      const particleDispatch = Math.ceil(NUM_PARTICLES / 64);
-
-      computePipelines = [
-        { pipeline: clearPipeline, bindGroup: clearBG, dispatch: gridDispatch },
-        { pipeline: p2g1Pipeline, bindGroup: p2g1BG, dispatch: particleDispatch },
-        { pipeline: p2g2Pipeline, bindGroup: p2g2BG, dispatch: particleDispatch },
-        { pipeline: updatePipeline, bindGroup: updateBG, dispatch: gridDispatch },
-        { pipeline: g2pPipeline, bindGroup: g2pBG, dispatch: particleDispatch },
-        { pipeline: copyPipeline, bindGroup: copyBG, dispatch: particleDispatch },
-      ];
+      }));
     }
 
-    // =====================================================================
-    // Render Pipeline
-    // =====================================================================
-    let depthTexture = null;
-
-    function createRenderPipeline() {
-      const vertModule = device.createShaderModule({ code: renderVertWGSL, label: 'renderVert' });
-      const fragModule = device.createShaderModule({ code: renderFragWGSL, label: 'renderFrag' });
-
-      const bindGroupLayout = device.createBindGroupLayout({
+    function createRenderPipelines() {
+      const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+      const pointsBGL = device.createBindGroupLayout({
         entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: VF, buffer: { type: 'uniform' } },
           { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
+      const pointsLayout = device.createPipelineLayout({ bindGroupLayouts: [pointsBGL] });
+      const particleModule = device.createShaderModule({ code: particleRenderWGSL, label: 'particleRender' });
+      const bubbleModule = device.createShaderModule({ code: bubbleRenderWGSL, label: 'bubbleRender' });
+      const additive = {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      };
 
-      const pipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [bindGroupLayout],
+      depthPipeline = device.createRenderPipeline({
+        layout: pointsLayout,
+        vertex: { module: particleModule, entryPoint: 'vsParticle' },
+        fragment: { module: particleModule, entryPoint: 'fsDepth', targets: [{ format: 'r32float' }] },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        primitive: { topology: 'triangle-list' },
       });
 
-      renderPipeline = device.createRenderPipeline({
-        layout: pipelineLayout,
-        vertex: {
-          module: vertModule,
-          entryPoint: 'main',
-        },
-        fragment: {
-          module: fragModule,
-          entryPoint: 'main',
-          targets: [{
-            format: canvasFormat,
-            blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-            },
-          }],
-        },
-        depthStencil: {
-          format: 'depth24plus',
-          depthWriteEnabled: true,
-          depthCompare: 'less',
-        },
-        primitive: {
-          topology: 'triangle-list',
-        },
+      thickPipeline = device.createRenderPipeline({
+        layout: pointsLayout,
+        vertex: { module: particleModule, entryPoint: 'vsParticle' },
+        fragment: { module: particleModule, entryPoint: 'fsThick', targets: [{ format: 'rgba16float', blend: additive }] },
+        primitive: { topology: 'triangle-list' },
       });
 
-      renderBindGroup = device.createBindGroup({
-        layout: bindGroupLayout,
+      bubblePipeline = device.createRenderPipeline({
+        layout: pointsLayout,
+        vertex: { module: bubbleModule, entryPoint: 'vsBubble' },
+        fragment: { module: bubbleModule, entryPoint: 'fsBubble', targets: [{ format: 'rgba16float', blend: additive }] },
+        primitive: { topology: 'triangle-list' },
+      });
+
+      particleRenderBG = device.createBindGroup({
+        layout: pointsBGL,
         entries: [
           { binding: 0, resource: { buffer: renderUniformBuffer } },
-          { binding: 1, resource: { buffer: posvelBuffer } },
+          { binding: 1, resource: { buffer: particleBuffer } },
         ],
+      });
+      bubbleRenderBG = device.createBindGroup({
+        layout: pointsBGL,
+        entries: [
+          { binding: 0, resource: { buffer: renderUniformBuffer } },
+          { binding: 1, resource: { buffer: bubbleBuffer } },
+        ],
+      });
+
+      const F = GPUShaderStage.FRAGMENT;
+      filterBGL = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: F, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+          { binding: 2, visibility: F, buffer: { type: 'uniform' } },
+        ],
+      });
+      const filterModule = device.createShaderModule({ code: filterWGSL, label: 'filter' });
+      filterPipeline = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [filterBGL] }),
+        vertex: { module: filterModule, entryPoint: 'vsFull' },
+        fragment: { module: filterModule, entryPoint: 'fsFilter', targets: [{ format: 'r32float' }] },
+        primitive: { topology: 'triangle-list' },
+      });
+
+      compositeBGL = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: F, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+          { binding: 2, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+        ],
+      });
+      const compositeModule = device.createShaderModule({ code: compositeWGSL, label: 'composite' });
+      compositePipeline = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [compositeBGL] }),
+        vertex: { module: compositeModule, entryPoint: 'vsFull' },
+        fragment: { module: compositeModule, entryPoint: 'fsComposite', targets: [{ format: canvasFormat }] },
+        primitive: { topology: 'triangle-list' },
       });
     }
 
-    function getDepthTexture() {
+    // Size-dependent render targets and the bind groups that reference them
+    function ensureTargets() {
       const canvas = document.getElementById('canvas');
-      if (depthTexture &&
-          depthTexture.width === canvas.width &&
-          depthTexture.height === canvas.height) {
-        return depthTexture;
+      const scale = Math.min(devicePixelRatio, 1.5);
+      const w = Math.max(1, Math.floor(window.innerWidth * scale));
+      const h = Math.max(1, Math.floor(window.innerHeight * scale));
+      if (targets && targets.w === w && targets.h === h) return;
+
+      if (targets) {
+        for (const t of [targets.depthRaw, targets.depthA, targets.depthB, targets.thick, targets.zbuf]) t.destroy();
       }
-      if (depthTexture) depthTexture.destroy();
-      depthTexture = device.createTexture({
-        size: [canvas.width, canvas.height],
-        format: 'depth24plus',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      canvas.width = w;
+      canvas.height = h;
+
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+      const tex = (format) => device.createTexture({ size: [w, h], format, usage });
+      const t = {
+        w, h,
+        depthRaw: tex('r32float'),
+        depthA: tex('r32float'),
+        depthB: tex('r32float'),
+        thick: tex('rgba16float'),
+        zbuf: device.createTexture({ size: [w, h], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT }),
+      };
+
+      const filterBG = (src, dirIdx) => device.createBindGroup({
+        layout: filterBGL,
+        entries: [
+          { binding: 0, resource: { buffer: renderUniformBuffer } },
+          { binding: 1, resource: src.createView() },
+          { binding: 2, resource: { buffer: filterDirBuffers[dirIdx] } },
+        ],
       });
-      return depthTexture;
+      t.filterPasses = [
+        { bg: filterBG(t.depthRaw, 0), dst: t.depthA },
+        { bg: filterBG(t.depthA, 1), dst: t.depthB },
+        { bg: filterBG(t.depthB, 0), dst: t.depthA },
+        { bg: filterBG(t.depthA, 1), dst: t.depthB },
+      ];
+      t.compositeBG = device.createBindGroup({
+        layout: compositeBGL,
+        entries: [
+          { binding: 0, resource: { buffer: renderUniformBuffer } },
+          { binding: 1, resource: t.depthB.createView() },
+          { binding: 2, resource: t.thick.createView() },
+        ],
+      });
+      targets = t;
+    }
+
+    // =====================================================================
+    // Per-frame uniforms
+    // =====================================================================
+    function updateOrientation(realDt) {
+      const k = 1 - Math.exp(-realDt / 0.05);
+      pitchDeg += (targetPitch - pitchDeg) * k;
+      rollDeg += (targetRoll - rollDeg) * k;
+      accelSmoothed += (accelMag - accelSmoothed) * (1 - Math.exp(-realDt / 0.03));
+
+      const R = glassRotation(pitchDeg, rollDeg);
+      if (prevR && realDt > 0) {
+        // Body-frame angular velocity from the incremental rotation
+        const dR = mul3(transpose3(prevR), R);
+        const dtSu = realDt * SU_PER_SECOND;
+        const w = [
+          (dR[2][1] - dR[1][2]) / 2 / dtSu,
+          (dR[0][2] - dR[2][0]) / 2 / dtSu,
+          (dR[1][0] - dR[0][1]) / 2 / dtSu,
+        ];
+        const kw = 1 - Math.exp(-realDt / 0.03);
+        const ka = 1 - Math.exp(-realDt / 0.06);
+        for (let i = 0; i < 3; i++) {
+          const wNew = omega[i] + (Math.max(-0.3, Math.min(0.3, w[i])) - omega[i]) * kw;
+          const a = (wNew - omega[i]) / dtSu;
+          alpha[i] += (Math.max(-0.02, Math.min(0.02, a)) - alpha[i]) * ka;
+          omega[i] = wNew;
+        }
+      }
+      prevR = R;
+      return R;
+    }
+
+    function writeSimUniforms(R, frameDt, foamGain = 1) {
+      const shake = 1 + Math.max(-0.8, Math.min(2.0, (accelSmoothed - 1) * 1.5));
+      const gMag = GRAVITY * shake;
+      // gravity in glass frame = R^T * (0, -g, 0)
+      const g = [-gMag * R[1][0], -gMag * R[1][1], -gMag * R[1][2]];
+      const up = [R[1][0], R[1][1], R[1][2]];
+
+      const buf = new ArrayBuffer(96);
+      const fl = new Float32Array(buf);
+      const u = new Uint32Array(buf);
+      fl.set(g, 0); fl[3] = DT;
+      fl.set(omega, 4); fl[7] = FLIP_RATIO;
+      fl.set(alpha, 8); fl[11] = frameDt;
+      fl.set(PHYS_PIVOT, 12); fl[15] = simTime;
+      fl.set(up, 16); fl[19] = REST_DENSITY;
+      u[20] = numParticles; u[21] = NUM_BUBBLES; u[22] = frameCount; fl[23] = foamGain;
+      device.queue.writeBuffer(simUniformBuffer, 0, buf);
+    }
+
+    function writeRenderUniforms(R) {
+      const aspect = targets.w / targets.h;
+      const elevDeg = lidDeg === null ? 14 : Math.max(-8, Math.min(50, 14 + (lidDeg - 105) * 0.8));
+      const el = elevDeg * Math.PI / 180;
+      const eye = [
+        CAM_TARGET[0],
+        CAM_TARGET[1] + Math.sin(el) * CAM_DIST,
+        CAM_TARGET[2] + Math.cos(el) * CAM_DIST,
+      ];
+      const { view, invView } = viewMatrices(eye, CAM_TARGET);
+      const proj = mat4Perspective(FOV_Y, aspect, 1, 1000);
+      const { model, invModel } = modelMatrices(R, RENDER_PIVOT);
+      const tanHalf = Math.tan(FOV_Y / 2);
+
+      const data = new Float32Array(96);
+      data.set(view, 0);
+      data.set(proj, 16);
+      data.set(model, 32);
+      data.set(invModel, 48);
+      data.set(invView, 64);
+      data.set([eye[0], eye[1], eye[2], 1], 80);
+      data.set([targets.w, targets.h, tanHalf, performance.now() / 1000], 84);
+      data.set([aspect, PARTICLE_RADIUS, 0.5 * targets.h / tanHalf, 0], 88);
+      device.queue.writeBuffer(renderUniformBuffer, 0, data);
+    }
+
+    // =====================================================================
+    // Encoding
+    // =====================================================================
+    function encodeSubstep(encoder) {
+      const pDispatch = Math.ceil(numParticles / 64);
+      const nDispatch = Math.ceil(NN / 64);
+      const cDispatch = Math.ceil(NC / 64);
+      const [bg0, bg1] = simBindGroups;
+
+      encoder.clearBuffer(accBuffer);
+      const pass = encoder.beginComputePass();
+      const run = (pipeline, bg, count) => {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bg);
+        pass.dispatchWorkgroups(count);
+      };
+      run(simPipelines.p2g, bg0, pDispatch);
+      run(simPipelines.normalize, bg0, Math.max(nDispatch, cDispatch));
+      run(simPipelines.forces, bg0, nDispatch);
+      for (let i = 0; i < PRESSURE_ITERS; i++) {
+        run(simPipelines.pressure, bg0, cDispatch);
+        run(simPipelines.pressure, bg1, cDispatch);
+      }
+      run(simPipelines.project, bg0, nDispatch);
+      run(simPipelines.g2p, bg0, pDispatch);
+      pass.end();
+    }
+
+    function encodeBubbles(encoder) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(simPipelines.bubbles);
+      pass.setBindGroup(0, simBindGroups[0]);
+      pass.dispatchWorkgroups(Math.ceil(NUM_BUBBLES / 64));
+      pass.end();
+    }
+
+    function encodeRender(encoder) {
+      const depthPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: targets.depthRaw.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+        depthStencilAttachment: {
+          view: targets.zbuf.createView(),
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+      });
+      depthPass.setPipeline(depthPipeline);
+      depthPass.setBindGroup(0, particleRenderBG);
+      depthPass.draw(6, numParticles);
+      depthPass.end();
+
+      const thickPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: targets.thick.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      thickPass.setPipeline(thickPipeline);
+      thickPass.setBindGroup(0, particleRenderBG);
+      thickPass.draw(6, numParticles);
+      thickPass.setPipeline(bubblePipeline);
+      thickPass.setBindGroup(0, bubbleRenderBG);
+      thickPass.draw(6, NUM_BUBBLES);
+      thickPass.end();
+
+      for (const { bg, dst } of targets.filterPasses) {
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{ view: dst.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+        });
+        pass.setPipeline(filterPipeline);
+        pass.setBindGroup(0, bg);
+        pass.draw(3);
+        pass.end();
+      }
+
+      const composite = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      composite.setPipeline(compositePipeline);
+      composite.setBindGroup(0, targets.compositeBG);
+      composite.draw(3);
+      composite.end();
+    }
+
+    function warmUp() {
+      const R = glassRotation(0, 0);
+      writeSimUniforms(R, DT, 0);
+      const encoder = device.createCommandEncoder();
+      for (let i = 0; i < WARMUP_STEPS; i++) encodeSubstep(encoder);
+      device.queue.submit([encoder.finish()]);
     }
 
     // =====================================================================
     // Frame Loop
     // =====================================================================
-    function updateRenderUniforms() {
-      const canvas = document.getElementById('canvas');
-      const aspect = canvas.width / canvas.height;
-
-      const yawRad = yawDeg * Math.PI / 180;
-      // Lid angle controls camera elevation: lid 90° → camera ~30°
-      const lidClamped = Math.max(0, Math.min(180, lidDeg));
-      const elevationRad = (lidClamped / 180) * (Math.PI / 3);
-      const camDist = 1.15;
-      const camHeight = Math.sin(elevationRad) * camDist;
-      const camHoriz = Math.cos(elevationRad) * camDist;
-      const camX = Math.sin(yawRad) * camHoriz;
-      const camZ = Math.cos(yawRad) * camHoriz;
-      const eye = [camX, camHeight, camZ];
-      const center = [0, 0, 0];
-      const up = [0, 1, 0];
-
-      const proj = mat4Perspective(Math.PI / 1.8, aspect, 0.01, 100);
-      const view = mat4LookAt(eye, center, up);
-      const viewProj = mat4Multiply(proj, view);
-
-      // Inverse view (transpose of rotation part) for billboarding
-      const invView = new Float32Array(16);
-      for (let i = 0; i < 3; i++)
-        for (let j = 0; j < 3; j++)
-          invView[i * 4 + j] = view[j * 4 + i];
-      invView[15] = 1;
-
-      const data = new Float32Array(36);
-      data.set(viewProj, 0);
-      data.set(invView, 16);
-      data[32] = eye[0]; data[33] = eye[1]; data[34] = eye[2]; data[35] = 1;
-
-      device.queue.writeBuffer(renderUniformBuffer, 0, data);
-    }
-
-    function updateGravity() {
-      const pitchRad = pitchDeg * Math.PI / 180;
-      const rollRad = rollDeg * Math.PI / 180;
-      const gx = 0.08 * Math.sin(pitchRad);
-      const gy = -0.08 * Math.cos(rollRad) * Math.cos(pitchRad);
-      const gz = 0.08 * Math.sin(rollRad);
-      device.queue.writeBuffer(gravityBuffer, 0, new Float32Array([gx, gy, gz, 0]));
-    }
-
-    function frame() {
+    function frame(nowMs) {
       if (!started) return;
       animFrameId = requestAnimationFrame(frame);
 
-      updateGravity();
-      updateRenderUniforms();
+      const realDt = lastFrameMs ? Math.min((nowMs - lastFrameMs) / 1000, 0.1) : 1 / 60;
+      lastFrameMs = nowMs;
 
-      const encoder = device.createCommandEncoder();
+      ensureTargets();
+      const R = updateOrientation(realDt);
 
-      // Substeps
-      for (let s = 0; s < SUBSTEPS; s++) {
-        for (const { pipeline, bindGroup, dispatch } of computePipelines) {
-          const pass = encoder.beginComputePass();
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(0, bindGroup);
-          pass.dispatchWorkgroups(dispatch);
-          pass.end();
-        }
+      simTimeAcc += realDt * SU_PER_SECOND;
+      let substeps = Math.floor(simTimeAcc / DT);
+      if (substeps > MAX_SUBSTEPS) {
+        substeps = MAX_SUBSTEPS;
+        simTimeAcc = 0;
+      } else {
+        simTimeAcc -= substeps * DT;
       }
 
-      // Render
-      const dt = getDepthTexture();
-      const renderPass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: context.getCurrentTexture().createView(),
-          clearValue: { r: 0.04, g: 0.04, b: 0.06, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store',
-        }],
-        depthStencilAttachment: {
-          view: dt.createView(),
-          depthClearValue: 1.0,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
-      });
-
-      renderPass.setPipeline(renderPipeline);
-      renderPass.setBindGroup(0, renderBindGroup);
-      renderPass.draw(6, NUM_PARTICLES);
-      renderPass.end();
-
+      const encoder = device.createCommandEncoder();
+      if (substeps > 0) {
+        simTime += substeps * DT;
+        frameCount++;
+        writeSimUniforms(R, substeps * DT);
+        for (let s = 0; s < substeps; s++) encodeSubstep(encoder);
+        encodeBubbles(encoder);
+      }
+      writeRenderUniforms(R);
+      encodeRender(encoder);
       device.queue.submit([encoder.finish()]);
 
-      // Update HUD
-      document.getElementById('pitchDisplay').textContent = pitchDeg.toFixed(1) + '\u00B0';
-      document.getElementById('rollDisplay').textContent = rollDeg.toFixed(1) + '\u00B0';
-      document.getElementById('lidDisplay').textContent = lidDeg.toFixed(1) + '\u00B0';
+      fpsAcc += realDt;
+      fpsFrames++;
+      if (fpsAcc > 0.5) {
+        document.getElementById('fpsDisplay').textContent = Math.round(fpsFrames / fpsAcc);
+        fpsAcc = 0;
+        fpsFrames = 0;
+      }
+      document.getElementById('pitchDisplay').textContent = pitchDeg.toFixed(1) + '°';
+      document.getElementById('rollDisplay').textContent = rollDeg.toFixed(1) + '°';
+      document.getElementById('lidDisplay').textContent = lidDeg === null ? '--' : lidDeg.toFixed(1) + '°';
     }
 
     // =====================================================================
@@ -1025,16 +1647,14 @@
 
     function handleMidiMessage(event) {
       const [status, data1, data2] = event.data;
+      if (status < 0xE0 || status > 0xEF) return;
+      const channel = status - 0xE0;
+      const value = (data2 << 7) | data1;
 
-      if (status >= 0xE0 && status <= 0xEF) {
-        const channel = status - 0xE0;
-        const value = (data2 << 7) | data1;
-        const degrees = pitchBendToDegrees(value);
-
-        if (channel === 1) { rollDeg = degrees; }
-        if (channel === 2) { pitchDeg = degrees; }
-        if (channel === 3) { lidDeg = degrees; }
-      }
+      if (channel === 1) { targetRoll = pitchBendToDegrees(value); midiOrientation = true; }
+      if (channel === 2) { targetPitch = pitchBendToDegrees(value); midiOrientation = true; }
+      if (channel === 3) { lidDeg = pitchBendToDegrees(value); }
+      if (channel === 4) { accelMag = ((value - 8192) / 8191) * 4; }
     }
 
     function initMIDI() {
@@ -1061,16 +1681,23 @@
     }
 
     // =====================================================================
-    // Mouse Fallback
+    // Mouse / keyboard fallback
     // =====================================================================
-    document.getElementById('canvas').addEventListener('mousedown', () => { mouseDown = true; });
-    window.addEventListener('mouseup', () => { mouseDown = false; });
-    document.getElementById('canvas').addEventListener('mousemove', (e) => {
+    const canvasEl = document.getElementById('canvas');
+    canvasEl.addEventListener('mousedown', () => { mouseDown = true; });
+    window.addEventListener('mouseup', () => {
+      mouseDown = false;
+      if (!midiOrientation) { targetPitch = 0; targetRoll = 0; }
+    });
+    canvasEl.addEventListener('mousemove', (e) => {
       if (!mouseDown || !started) return;
       const x = (e.clientX / window.innerWidth - 0.5) * 2;
       const y = (e.clientY / window.innerHeight - 0.5) * 2;
-      rollDeg = x * 45;
-      pitchDeg = y * 45;
+      targetPitch = x * 50;
+      targetRoll = -y * 40;
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'r' || e.key === 'R') refill();
     });
 
     // =====================================================================
@@ -1084,16 +1711,19 @@
         if (!ok) return;
 
         createBuffers();
-        createComputePipelines();
-        createRenderPipeline();
+        createSimPipelines();
+        createRenderPipelines();
+        warmUp();
 
         started = true;
+        lastFrameMs = 0;
+        prevR = null;
         document.getElementById('overlay').style.display = 'none';
         document.getElementById('stopBtn').style.display = 'block';
-        document.getElementById('particleDisplay').textContent = NUM_PARTICLES.toLocaleString();
+        document.getElementById('particleDisplay').textContent = numParticles.toLocaleString();
 
         initMIDI();
-        frame();
+        animFrameId = requestAnimationFrame(frame);
       } catch (e) {
         console.error('Failed to start:', e);
         alert('Failed to start: ' + e.message);
@@ -1109,18 +1739,21 @@
         animFrameId = null;
       }
 
-      if (depthTexture) { depthTexture.destroy(); depthTexture = null; }
+      targets = null;
       if (device) { device.destroy(); device = null; }
 
-      pitchDeg = 0;
-      rollDeg = 0;
-      yawDeg = 0;
-      lidDeg = 0;
+      targetPitch = targetRoll = pitchDeg = rollDeg = 0;
+      lidDeg = null;
+      accelMag = accelSmoothed = 1;
+      midiOrientation = false;
+      omega = [0, 0, 0];
+      alpha = [0, 0, 0];
 
-      document.getElementById('pitchDisplay').textContent = '0.0\u00B0';
-      document.getElementById('rollDisplay').textContent = '0.0\u00B0';
-      document.getElementById('lidDisplay').textContent = '0.0\u00B0';
+      document.getElementById('pitchDisplay').textContent = '0.0°';
+      document.getElementById('rollDisplay').textContent = '0.0°';
+      document.getElementById('lidDisplay').textContent = '--';
       document.getElementById('particleDisplay').textContent = '0';
+      document.getElementById('fpsDisplay').textContent = '--';
       document.getElementById('midiStatus').textContent = 'waiting...';
       document.getElementById('overlay').style.display = 'flex';
       document.getElementById('stopBtn').style.display = 'none';
